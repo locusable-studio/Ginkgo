@@ -28,6 +28,7 @@ import com.locusable.ginkgo.ui.notice
 import com.locusable.ginkgo.ui.section
 import com.locusable.ginkgo.ui.tileRows
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 private const val HOME_COLUMNS = 4
 internal const val HOME_RECENT_BOOK_LIMIT = 4
@@ -43,24 +44,29 @@ internal fun LinearLayout.showHome(
     openBook: (ShelfEntry) -> Unit,
 ) {
     val credit = context.label("by ${context.getString(R.string.app_developer)}", CAPTION_TEXT_SP, tone = SOFT_INK).apply {
-        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        includeFontPadding = false
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         maxWidth = context.dp((resources.configuration.screenWidthDp - 2 * PAGE_INSET_DP) / 2)
     }
-    val creditGap = context.dp(8)
+    val creditGap = context.dp(11)
     val creditWidth = ceil(credit.paint.measureText(credit.text.toString())).coerceAtMost(credit.maxWidth.toFloat())
     val titleWidth = (resources.displayMetrics.widthPixels - 2 * context.dp(PAGE_INSET_DP) - creditGap - creditWidth)
         .coerceAtLeast(1f)
+    val wordmark = context.label(context.getString(R.string.app_name), 72f, face = Typeface.create("serif", Typeface.NORMAL)).apply {
+        includeFontPadding = false
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    val fit = (titleWidth / ceil(wordmark.paint.measureText(wordmark.text.toString()))).coerceAtMost(1f)
+    if (fit < 1f) wordmark.setTextSize(TypedValue.COMPLEX_UNIT_PX, wordmark.textSize * fit)
     addView(context.horizontal().apply {
-        addView(context.label(context.getString(R.string.app_name), 72f, face = Typeface.create("serif", Typeface.NORMAL)).apply {
-            includeFontPadding = false
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            val naturalWidth = ceil(paint.measureText(text.toString()))
-            if (naturalWidth > titleWidth) setTextSize(TypedValue.COMPLEX_UNIT_PX, textSize * titleWidth / naturalWidth)
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        addView(credit, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = creditGap })
+        gravity = Gravity.BOTTOM or Gravity.START
+        addView(wordmark, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        addView(credit, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            marginStart = creditGap
+            bottomMargin = (context.dp(12) * fit).roundToInt()
+        })
     }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     val featured = recentBooks.firstOrNull()
     if (featured != null) {

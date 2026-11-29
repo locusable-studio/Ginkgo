@@ -768,7 +768,7 @@ class InkActivity : Activity() {
             if (directory) append("目录，")
             append(name)
             if (online) append("，微信读书")
-            if (hiddenOnHome) append("，已在首页隐藏")
+            if (hiddenOnHome) append("，已沉底")
         }
         val artwork = FrameLayout(this@InkActivity).apply {
             if (rootShelf && directory) showFolderPreview(emptyList(), rootShelf = true)
@@ -1321,7 +1321,7 @@ class InkActivity : Activity() {
     private fun View.bookVisibilityAction(entry: ShelfEntry, hiddenOnHome: Boolean) {
         if (page != LauncherPage.SHELF || entry.directory) return
         val account = weRead.snapshot.account
-        confirmOnLongPress(if (hiddenOnHome) "在首页显示" else "在首页隐藏") {
+        confirmOnLongPress(if (hiddenOnHome) "取消沉底" else "沉底") {
             confirmBookVisibility(entry, account)
         }
     }
@@ -1335,10 +1335,11 @@ class InkActivity : Activity() {
         fun sameAccount() = entry is ShelfEntry.Local || (account != null && account == weRead.snapshot.account)
         if (editDialog?.isShowing == true || !sameAccount()) return
         val hidden = entry in prefs.hiddenBooks(account)
-        val title = if (hidden) "在首页显示？" else "在首页隐藏？"
-        val message = if (hidden) "「${entry.name}」可以再次出现在首页的最近打开中。"
-            else "将「${entry.name}」从首页隐藏，书籍仍保留在书架。"
-        trackEditDialog(showPaperDialog(title, message, if (hidden) "显示" else "隐藏") {
+        val title = if (hidden) "取消沉底？" else "沉底？"
+        val name = entry.displayTitle
+        val message = if (hidden) "「$name」将恢复正常排序，也可以再次出现在首页和书架壁纸。"
+            else "「$name」会移到书架末尾，不再出现在首页和书架壁纸，仍可在书架打开。"
+        trackEditDialog(showPaperDialog(title, message, if (hidden) "取消沉底" else "沉底") {
             if (sameAccount()) {
                 prefs.setBookHidden(entry, account, !hidden)
                 render(scrollY = body?.scrollY ?: 0)

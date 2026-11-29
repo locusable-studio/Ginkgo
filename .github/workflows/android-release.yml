@@ -12,8 +12,8 @@ defaults:
     shell: bash
 
 concurrency:
-  group: android-build-${{ github.ref }}
-  cancel-in-progress: false
+  group: ginkgo-android-release
+  queue: max
 
 jobs:
   release:
@@ -106,3 +106,7 @@ jobs:
           version=${tag#v}
           gh release create "$tag" "dist/Ginkgo-$version.apk" dist/update.json --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Ginkgo $version" --notes-file ".github/release-notes/$tag.md"
+      - name: Consolidate daily releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/consolidate-releases.py --apply
