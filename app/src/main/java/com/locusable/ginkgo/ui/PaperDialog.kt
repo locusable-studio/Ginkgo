@@ -21,22 +21,33 @@ internal fun Activity.showPaperDialog(
     message: String,
     primaryLabel: String,
     extraContent: View? = null,
+    scrollableDetails: String? = null,
     onConfirm: (() -> Unit)? = null,
 ): Dialog {
+    fun messageLabel(value: String) = TextView(this).apply {
+        text = value
+        textSize = ACTION_TEXT_SP
+        setTextColor(SOFT_INK)
+        setLineSpacing(dp(3).toFloat(), 1f)
+    }
+
     val dialog = paperDialog()
-    val panel = paperDialogPanel()
+    val maxHeight = if (scrollableDetails == null) 0 else dp(resources.configuration.screenHeightDp * 3 / 4)
+    val panel = paperDialogPanel(maxHeight)
     panel.addView(TextView(this).apply {
         text = title
         textSize = DIALOG_TITLE_SP
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(INK)
     }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    panel.addView(TextView(this).apply {
-        text = message
-        textSize = ACTION_TEXT_SP
-        setTextColor(SOFT_INK)
-        setLineSpacing(dp(3).toFloat(), 1f)
-    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+    panel.addView(messageLabel(message), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+    if (!scrollableDetails.isNullOrBlank()) {
+        panel.addView(ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(messageLabel(scrollableDetails))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f).apply { topMargin = dp(10) })
+    }
 
     if (extraContent != null) {
         panel.addView(extraContent, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
@@ -57,7 +68,7 @@ internal fun Activity.showPaperDialog(
     }, if (onConfirm == null) LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
        else LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     panel.addView(buttons, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
-    dialog.setContentView(paperDialogContent(panel))
+    dialog.setContentView(if (scrollableDetails == null) paperDialogContent(panel) else panel)
     presentPaperDialog(dialog)
     return dialog
 }

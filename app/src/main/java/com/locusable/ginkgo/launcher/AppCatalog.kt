@@ -41,7 +41,8 @@ internal class AppCatalog(private val context: Context) {
             ?.let { makeEntry(it, stock = true) }
 
         val launchable = candidates(Intent.CATEGORY_LAUNCHER).map { makeEntry(it) }
-        val visible = if (launchable.any { it.isDeviceSettings }) launchable.filterNot { it.isAndroidSettings } else launchable
+        val hasDeviceSettings = launchable.any { it.isDeviceSettings }
+        val visible = launchable.filterNot { it.isDeviceSettings || (hasDeviceSettings && it.isAndroidSettings) }
         val collator = Collator.getInstance()
         return (listOfNotNull(stock) + visible.sortedWith(compareBy(collator) { it.label })).distinctBy { it.key }
     }

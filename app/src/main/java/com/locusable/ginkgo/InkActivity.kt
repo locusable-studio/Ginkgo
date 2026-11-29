@@ -557,7 +557,7 @@ class InkActivity : Activity() {
     }
 
     private fun appTile(item: AppEntry, pinned: Boolean) = column().apply {
-        val name = displayLabel(item)
+        val name = item.label
         contentDescription = if (pinned) "$name，已置顶" else name
         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
         setPadding(dp(2), 0, dp(2), 0)
@@ -1347,15 +1347,13 @@ class InkActivity : Activity() {
         })
     }
 
-    private fun displayLabel(item: AppEntry) = if (item.isDeviceSettings) "设备设置" else item.label
-
     private fun openApp(item: AppEntry) {
-        if (!tryStart(item.launchIntent())) toast("无法打开 ${displayLabel(item)}")
+        if (!tryStart(item.launchIntent())) toast("无法打开 ${item.label}")
     }
 
     private fun confirmPin(item: AppEntry) {
         if (editDialog?.isShowing == true) return
-        val name = displayLabel(item)
+        val name = item.label
         val isPinned = item.key in prefs.pinned()
         val title = if (isPinned) "取消置顶？" else "置顶应用？"
         val message = if (isPinned) "「$name」将回到应用页的默认排序。" else "将「$name」移到应用页最前面。"

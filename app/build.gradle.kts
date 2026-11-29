@@ -10,8 +10,8 @@ android {
         applicationId = "com.locusable.ginkgo"
         minSdk = 27
         targetSdk = 34
-        versionCode = 82
-        versionName = "0.4.72"
+        versionCode = 83
+        versionName = "0.4.73"
     }
 
     buildTypes {

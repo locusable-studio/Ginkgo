@@ -44,9 +44,8 @@ internal class UpdateFlow(private val activity: Activity) {
             .joinToString("\n") { if (it.startsWith("- ")) "• ${it.removePrefix("- ")}" else it }
             .replace("**", "").trim()
         val version = "${release.versionName} (${release.versionCode})"
-        val description = if (notes.isBlank()) version else "$version\n\n$notes"
         val action = if (cachedApk == null) "下载更新" else "安装更新"
-        dialog = activity.showPaperDialog("发现新版本", description, action) {
+        dialog = activity.showPaperDialog("发现新版本", version, action, scrollableDetails = notes) {
             if (cachedApk == null) download(release) else requestInstall(cachedApk)
         }
     }
