@@ -3,6 +3,7 @@ package com.locusable.ginkgo.ui.page
 import android.content.Context
 import android.graphics.Typeface
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -26,6 +27,7 @@ import com.locusable.ginkgo.ui.label
 import com.locusable.ginkgo.ui.notice
 import com.locusable.ginkgo.ui.section
 import com.locusable.ginkgo.ui.tileRows
+import kotlin.math.ceil
 
 private const val HOME_COLUMNS = 4
 internal const val HOME_RECENT_BOOK_LIMIT = 4
@@ -46,12 +48,19 @@ internal fun LinearLayout.showHome(
         ellipsize = TextUtils.TruncateAt.END
         maxWidth = context.dp((resources.configuration.screenWidthDp - 2 * PAGE_INSET_DP) / 2)
     }
+    val creditGap = context.dp(8)
+    val creditWidth = ceil(credit.paint.measureText(credit.text.toString())).coerceAtMost(credit.maxWidth.toFloat())
+    val titleWidth = (resources.displayMetrics.widthPixels - 2 * context.dp(PAGE_INSET_DP) - creditGap - creditWidth)
+        .coerceAtLeast(1f)
     addView(context.horizontal().apply {
-        addView(context.label(context.getString(R.string.app_name), 18f, face = Typeface.DEFAULT_BOLD).apply {
+        addView(context.label(context.getString(R.string.app_name), 72f, face = Typeface.create("serif", Typeface.NORMAL)).apply {
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            val naturalWidth = ceil(paint.measureText(text.toString()))
+            if (naturalWidth > titleWidth) setTextSize(TypedValue.COMPLEX_UNIT_PX, textSize * titleWidth / naturalWidth)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        addView(credit, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = context.dp(8) })
+        addView(credit, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = creditGap })
     }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     val featured = recentBooks.firstOrNull()
     if (featured != null) {
