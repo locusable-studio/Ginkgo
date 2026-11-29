@@ -32,6 +32,7 @@ import kotlin.math.sin
 
 internal object ShelfWallpaper {
     private const val ANGLE = 15f
+    private const val CENTER_ROWS = 4
     private const val DIRECTORY = "Wallpaper"
     private const val MAX_PIXELS = 8_000_000L
     val saveDirectory: String
@@ -42,14 +43,15 @@ internal object ShelfWallpaper {
     /** Only include tiles that intersect the visible canvas, not all tiles in the rotated bounding box. */
     fun layout(width: Int, height: Int): Layout {
         require(width in 120..8192 && height in 120..8192 && width.toLong() * height <= MAX_PIXELS)
-        val shortEdge = minOf(width, height).toFloat()
-        val faceWidth = shortEdge / 2.85f
-        val faceHeight = faceWidth * 1.5f
-        val stepX = faceWidth + shortEdge * 0.012f
-        val stepY = faceHeight + shortEdge * 0.012f
         val angle = Math.toRadians(ANGLE.toDouble())
         val c = cos(angle).toFloat()
         val s = sin(angle).toFloat()
+        val gap = minOf(width, height) * 0.012f
+        // The screen's vertical centerline spans height * c along the grid's row axis.
+        val stepY = height * c / CENTER_ROWS
+        val faceHeight = stepY - gap
+        val faceWidth = faceHeight / 1.5f
+        val stepX = faceWidth + gap
         val canvasX = width / 2f
         val canvasY = height / 2f
         val rotatedCanvasX = c * canvasX + s * canvasY
@@ -63,7 +65,7 @@ internal object ShelfWallpaper {
         val slots = buildList {
             for (row in -rows..rows) for (column in -columns..columns) {
                 val x = (column + 0.5f) * stepX
-                val y = row * stepY
+                val y = (row + 0.5f) * stepY
                 if (abs(x) >= rotatedCanvasX + halfW || abs(y) >= rotatedCanvasY + halfH) continue
                 if (abs(c * x - s * y) >= canvasX + rotatedFaceX || abs(s * x + c * y) >= canvasY + rotatedFaceY) continue
                 add(RectF(canvasX + x - halfW, canvasY + y - halfH, canvasX + x + halfW, canvasY + y + halfH))

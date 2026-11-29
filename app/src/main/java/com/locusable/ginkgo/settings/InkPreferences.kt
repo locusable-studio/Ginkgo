@@ -33,7 +33,7 @@ internal class InkPreferences(context: Context) {
     }
 
     var showAppsTab: Boolean
-        get() = prefs.getBoolean("show_apps_tab", true)
+        get() = prefs.getBoolean("show_apps_tab", false)
         set(value) { prefs.edit().putBoolean("show_apps_tab", value).apply() }
 
     var showShelfTab: Boolean
@@ -48,7 +48,7 @@ internal class InkPreferences(context: Context) {
         }
 
     var showAboutTab: Boolean
-        get() = prefs.getBoolean("show_about_tab", false)
+        get() = prefs.getBoolean("show_about_tab", true)
         set(value) { prefs.edit().putBoolean("show_about_tab", value).apply() }
 
     fun folderOpenTimes(): Map<String, Long> = folderOpens.all.mapNotNull { (id, time) ->
