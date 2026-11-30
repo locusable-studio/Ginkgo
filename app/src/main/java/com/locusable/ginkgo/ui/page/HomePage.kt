@@ -29,24 +29,16 @@ import com.locusable.ginkgo.ui.horizontal
 import com.locusable.ginkgo.ui.label
 import com.locusable.ginkgo.ui.notice
 import com.locusable.ginkgo.ui.section
-import com.locusable.ginkgo.ui.tileRows
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private const val HOME_COLUMNS = 4
-internal const val HOME_RECENT_BOOK_LIMIT = 4
-private const val HOME_SECTION_GAP_DP = 14
-private const val HOME_TILE_GAP_DP = 8
-
 internal fun LinearLayout.showHome(
-    recentBooks: List<ShelfEntry>,
-    booksReady: Boolean,
+    featured: ShelfEntry?,
     featuredCover: (ShelfEntry) -> View,
     bindReading: (WeReadEntry.Book, (BookReading?) -> Unit) -> Unit,
     bindAuthor: (ShelfEntry, (String) -> Unit) -> Unit,
-    recentBookTile: (ShelfEntry) -> View,
     openBook: (ShelfEntry) -> Unit,
-): View? {
+) {
     val credit = context.label("by ${context.getString(R.string.app_developer)}", CAPTION_TEXT_SP, tone = SOFT_INK).apply {
         includeFontPadding = false
         maxLines = 1
@@ -72,46 +64,15 @@ internal fun LinearLayout.showHome(
             bottomMargin = (context.dp(12) * fit).roundToInt()
         })
     }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    val featured = recentBooks.firstOrNull()
-    if (featured != null) {
-        gap(12)
-        section("继续阅读", "")
+    gap(12)
+    section("继续阅读", "")
+    if (featured == null) {
+        notice("暂无续读记录")
+    } else {
         addView(context.resumeRow(featured, featuredCover(featured),
             { display -> bindAuthor(featured, display) }, bindReading) {
             openBook(featured)
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val otherBooks = recentBooks.drop(1).take(HOME_RECENT_BOOK_LIMIT)
-        if (otherBooks.isNotEmpty()) {
-            return context.column().apply {
-                gap(HOME_SECTION_GAP_DP)
-                section("最近打开", "")
-                tileRows(otherBooks, HOME_COLUMNS, rowGap = HOME_TILE_GAP_DP, tile = recentBookTile)
-            }.also { addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
-        }
-    } else if (booksReady) {
-        gap(12)
-        notice("在书架打开一本书，下次就能在这里继续阅读。")
-    }
-    return null
-}
-
-internal class HomeLayout(context: Context) : LinearLayout(context) {
-    var recentBooks: View? = null
-
-    init { orientation = VERTICAL }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val recent = recentBooks
-        if (recent != null && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
-            super.onMeasure(widthMeasureSpec, MeasureSpec.UNSPECIFIED)
-            val fullHeight = if (recent.visibility == GONE) {
-                measureChildWithMargins(recent, widthMeasureSpec, 0, MeasureSpec.UNSPECIFIED, 0)
-                val margins = recent.layoutParams as LayoutParams
-                measuredHeight + recent.measuredHeight + margins.topMargin + margins.bottomMargin
-            } else measuredHeight
-            recent.visibility = if (fullHeight <= MeasureSpec.getSize(heightMeasureSpec)) VISIBLE else GONE
-        }
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }
 

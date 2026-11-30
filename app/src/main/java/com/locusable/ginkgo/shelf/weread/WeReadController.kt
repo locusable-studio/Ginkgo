@@ -159,10 +159,7 @@ internal class WeReadController private constructor(private val context: Context
             if (update != null) {
                 if (update.first.session == null) invalidateProfileRequest()
                 snapshot = update.first
-                if (update.second == null) snapshot.session?.let { active ->
-                    readingRejectedSession = null
-                    snapshot.shelf?.let { openHistory.confirm(active.account, it.books) }
-                }
+                if (update.second == null && snapshot.session != null) readingRejectedSession = null
             }
             setState(State.IDLE, update?.second ?: if (result.isFailure) Notice.SYNC_FAILED else null)
         }

@@ -23,13 +23,8 @@ internal class WeReadOpenHistory(context: Context) {
         val edit = prefs.edit()
         val changedAccount = prefs.getString("account", null) != account
         if (changedAccount) edit.clear().putString("account", account)
-        dailyOpens.request(edit, bookId, requestedAt, reset = changedAccount)
+        dailyOpens.record(edit, bookId, requestedAt, reset = changedAccount)
         edit.putLong("book:$bookId", requestedAt).apply()
-    }
-
-    fun confirm(account: String, books: List<WeReadEntry.Book>) {
-        if (prefs.getString("account", null) != account) return
-        dailyOpens.confirm(books.associate { it.id to it.readAtMillis }, System.currentTimeMillis())
     }
 
     fun clear() = prefs.edit().clear().apply()

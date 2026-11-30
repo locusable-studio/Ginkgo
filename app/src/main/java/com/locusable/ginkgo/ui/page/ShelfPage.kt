@@ -74,15 +74,16 @@ internal data class WeReadReadingTarget(val book: WeReadEntry.Book, val display:
 internal class ShelfProgress(context: Context) : View(context) {
     private val paint = Paint()
     private val separator = context.dp(1).toFloat()
-    var percent = 0
+    var percent: Int? = null
         private set
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
     override fun onDraw(canvas: Canvas) {
+        val progress = percent ?: return
         val end = width.toFloat()
         val bottom = height.toFloat()
-        val filled = end * percent / 100f
+        val filled = end * progress / 100f
         paint.color = Color.WHITE
         canvas.drawRect(0f, 0f, end, separator, paint)
         paint.color = LINE
@@ -91,7 +92,7 @@ internal class ShelfProgress(context: Context) : View(context) {
         canvas.drawRect(0f, separator, filled, bottom, paint)
     }
 
-    fun show(progress: Int) {
+    fun show(progress: Int?) {
         if (percent == progress) return
         percent = progress
         invalidate()
