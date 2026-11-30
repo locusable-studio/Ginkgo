@@ -6,11 +6,16 @@ import android.graphics.BitmapFactory
 import android.system.Os
 import android.util.AtomicFile
 import android.util.Base64
+import com.locusable.ginkgo.shelf.BookReading
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+
+internal const val WEREAD_READING_CACHE_LIMIT = 256
 
 internal class WeReadSnapshot(
     val account: String? = null,
@@ -24,6 +29,7 @@ internal class WeReadStore(context: Context) {
     // Keep the old encrypted file untouched; this storage path never consults Keystore.
     private val file = AtomicFile(File(directory, "snapshot-v1"))
     private val profileFile = AtomicFile(File(directory, "profile-v1"))
+    private val readingFile = AtomicFile(File(directory, "reading-v1"))
 
     fun load(): WeReadSnapshot {
         val json = try {
@@ -48,6 +54,24 @@ internal class WeReadStore(context: Context) {
         if (bytes.size > MAX_BYTES) throw IOException()
         write(file, bytes)
     }
+
+    fun loadReadings(account: String): Map<String, BookReading> = try {
+        readingFile.openRead().use {
+            decodeWeReadReadings(JSONObject(it.readLimited(MAX_READING_BYTES).toString(Charsets.UTF_8)), account)
+        }
+    } catch (_: IOException) {
+        emptyMap()
+    } catch (_: JSONException) {
+        emptyMap()
+    }
+
+    fun saveReadings(account: String, readings: Map<String, BookReading>) {
+        val bytes = encodeWeReadReadings(account, readings).toString().toByteArray(Charsets.UTF_8)
+        if (bytes.size > MAX_READING_BYTES) throw IOException()
+        write(readingFile, bytes)
+    }
+
+    fun clearReadings() = readingFile.delete()
 
     fun loadProfile(account: String): WeReadWeb.Profile? {
         val json = try {
@@ -108,5 +132,29 @@ internal class WeReadStore(context: Context) {
         const val MAX_BYTES = WEREAD_SHELF_LIMIT + 64 * 1024
         const val MAX_PROFILE_BYTES = 128 * 1024
         const val MAX_AVATAR_EDGE = 128
+        const val MAX_READING_BYTES = 256 * 1024
+    }
+}
+
+internal fun encodeWeReadReadings(account: String, readings: Map<String, BookReading>): JSONObject = JSONObject().apply {
+    put("account", account)
+    put("books", JSONArray().apply {
+        for ((id, reading) in readings) {
+            put(JSONObject().put("bookId", id).put("percent", reading.percent).put("seconds", reading.seconds))
+        }
+    })
+}
+
+internal fun decodeWeReadReadings(json: JSONObject, account: String): Map<String, BookReading> {
+    if (json.value("account", 64) != account) return emptyMap()
+    val rows = json.optJSONArray("books") ?: return emptyMap()
+    return buildMap {
+        for (index in maxOf(0, rows.length() - WEREAD_READING_CACHE_LIMIT) until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val id = row.value("bookId", 128) ?: continue
+            val percent = row.value("percent", 3)?.toIntOrNull()?.takeIf { it in 0..100 }
+            val seconds = row.value("seconds", 20)?.toLongOrNull()?.takeIf { it >= 0L }
+            if (percent != null || seconds != null) put(id, BookReading(percent, seconds))
+        }
     }
 }

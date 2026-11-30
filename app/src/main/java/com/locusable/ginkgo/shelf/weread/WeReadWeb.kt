@@ -3,6 +3,8 @@ package com.locusable.ginkgo.shelf.weread
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.locusable.ginkgo.shelf.BookReading
+import com.locusable.ginkgo.shelf.readingPercent
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -77,7 +79,32 @@ internal object WeReadWeb {
         if (json.sessionRejected()) throw Expired()
         if (json.errorCode() != 0) throw Rejected()
         val updated = session(session.account, cookies) ?: throw Expired()
-        return WeReadShelf.parse(json, cached) to updated
+        return WeReadShelf.parse(json, cached) to if (updated.cookies == session.cookies) session else updated
+    }
+
+    fun reading(session: Session, bookId: String): BookReading? {
+        val json = jsonRequest("/web/book/getProgress?bookId=${Uri.encode(bookId)}",
+            session.cookies.toMutableMap(), timeout = 4_000, limit = 32 * 1024)
+        if (json.sessionRejected()) throw Expired()
+        if (json.errorCode() != 0) throw Rejected()
+        return parseReading(json, bookId)
+    }
+
+    fun parseReading(json: JSONObject, bookId: String): BookReading? {
+        val data = json.optJSONObject("data") ?: json
+        val book = data.optJSONObject("book") ?: data.optJSONObject("progress") ?: data
+        val alternate = book.optJSONObject("otherType")
+        if (listOfNotNull(json, data, book, alternate).any { row ->
+                sequenceOf(row.value("bookId", 128), row.value("book_id", 128)).any { it != null && it != bookId }
+            }) return null
+        return parseReadingRecord(book) ?: alternate?.let(::parseReadingRecord)
+    }
+
+    private fun parseReadingRecord(book: JSONObject): BookReading? {
+        val percent = sequenceOf("progress", "readingProgress", "bookProgress")
+            .firstNotNullOfOrNull { book.optDouble(it).readingPercent() }
+        val seconds = book.value("readingTime", 20)?.toLongOrNull()?.takeIf { it >= 0L }
+        return if (percent == null && seconds == null) null else BookReading(percent, seconds)
     }
 
     fun profile(session: Session): Profile? {

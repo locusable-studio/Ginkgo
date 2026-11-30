@@ -4,15 +4,18 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.locusable.ginkgo.shelf.DailyBookOpens
 import com.locusable.ginkgo.shelf.HiddenBooks
 import com.locusable.ginkgo.shelf.ShelfEntry
 import com.locusable.ginkgo.shelf.local.FolderLocation
+import java.time.LocalDate
 
 internal data class ShelfSources(val local: Boolean, val weRead: Boolean)
 
 internal class InkPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("ink", Context.MODE_PRIVATE)
     private val folderOpens by lazy { context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE) }
+    private val dailyOpens by lazy { DailyBookOpens(folderOpens) }
 
     init {
         if (prefs.contains("recent_files") || prefs.contains("recent_expanded")) {
@@ -52,11 +55,16 @@ internal class InkPreferences(context: Context) {
         set(value) { prefs.edit().putBoolean("show_about_tab", value).apply() }
 
     fun folderOpenTimes(): Map<String, Long> = folderOpens.all.mapNotNull { (id, time) ->
-        (time as? Long)?.let { id to it }
+        if (id.startsWith('/')) (time as? Long)?.let { id to it } else null
     }.toMap()
 
-    fun recordBookOpen(location: FolderLocation) {
-        folderOpens.edit().putLong(location.id, System.currentTimeMillis()).apply()
+    fun dailyBookCounts(today: LocalDate): List<Int> = dailyOpens.counts(today)
+
+    fun recordBookOpen(location: FolderLocation, bookId: String) {
+        val now = System.currentTimeMillis()
+        val edit = folderOpens.edit().putLong(location.id, now)
+        dailyOpens.record(edit, bookId, now)
+        edit.apply()
     }
 
     fun hiddenBooks(account: String?) = HiddenBooks(

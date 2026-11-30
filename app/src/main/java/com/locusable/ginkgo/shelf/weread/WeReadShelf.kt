@@ -17,6 +17,7 @@ internal sealed interface WeReadEntry {
         val cover: String?, val readerLink: String?, val author: String? = null,
     ) : WeReadEntry {
         val isUploaded get() = id.isWeReadUploadId()
+        val readAtMillis get() = if (readAt in 1L until 100_000_000_000L) readAt * 1000 else readAt
     }
 
     data class Group(

@@ -40,11 +40,7 @@ internal val ShelfEntry.displayTitle: String
         return if (stem.isNotBlank() && hasSuffix) stem else name
     }
 
-private fun WeReadEntry.Book.openedAt(opened: Map<String, Long>): Long {
-    // Compare service timestamps and launcher timestamps on the same epoch-millisecond scale.
-    val serverTime = if (readAt in 1L until 100_000_000_000L) readAt * 1000 else readAt
-    return maxOf(serverTime, opened[id] ?: 0L)
-}
+private fun WeReadEntry.Book.openedAt(opened: Map<String, Long>): Long = maxOf(readAtMillis, opened[id] ?: 0L)
 
 internal fun <T : ShelfEntry> List<T>.orderedOnShelf(
     sort: ShelfSort, local: Map<String, Long>, online: Map<String, Long>, hidden: HiddenBooks? = null,

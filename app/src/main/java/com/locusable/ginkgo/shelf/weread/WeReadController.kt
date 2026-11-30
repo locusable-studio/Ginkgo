@@ -4,8 +4,18 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.LruCache
+import com.locusable.ginkgo.shelf.BookReading
 import java.io.IOException
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+
+internal data class ReadingProbe(val book: WeReadEntry.Book, val attempts: Int, val nextCheck: Long, val failed: Boolean) {
+    val eligible get() = attempts == 0 || (attempts == 1 && failed)
+}
+
+internal fun List<ReadingProbe>.nextReadingProbe(now: Long): ReadingProbe? = asSequence()
+    .filter { it.eligible && it.nextCheck <= now }.minByOrNull { it.attempts }
 
 /** One account and one sync/poll queue across both Xiaomi launcher tasks. Main-thread state. */
 internal class WeReadController private constructor(private val context: Context) {
@@ -25,6 +35,7 @@ internal class WeReadController private constructor(private val context: Context
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val readingWorker by lazy { Executors.newSingleThreadExecutor() }
     private val profileWorker by lazy { Executors.newSingleThreadExecutor() }
     private var profileLoading = false
     private var profileRequest = 0
@@ -39,6 +50,19 @@ internal class WeReadController private constructor(private val context: Context
     private var generation = 0
     private val nextPoll = Runnable { poll(null) }
     private val expireLogin = Runnable { stopLogin(Notice.LOGIN_TIMEOUT) }
+
+    private data class CachedReading(val readAt: Long, val nextCheck: Long, val reading: BookReading?, val failed: Boolean)
+    private class ReadingSubscription(
+        val owner: Any, val books: List<WeReadEntry.Book>, val changed: (String, BookReading?) -> Unit,
+        val attempts: MutableMap<Pair<String, Long>, Int>,
+    )
+    private val readingCache = LruCache<String, CachedReading>(WEREAD_READING_CACHE_LIMIT)
+    private var readingAccount: String? = null
+    private var readingSubscription: ReadingSubscription? = null
+    private val nextReading = Runnable(::loadNextReading)
+    private var readingInFlight: String? = null
+    private var readingInvalidated = false
+    private var readingRejectedSession: WeReadWeb.Session? = null
 
     private val loadedCallbacks = mutableListOf<() -> Unit>()
 
@@ -58,11 +82,13 @@ internal class WeReadController private constructor(private val context: Context
         started = true
         runTask({
             val saved = store.load()
-            saved to saved.account?.let(store::loadProfile)
+            Triple(saved, saved.account?.let(store::loadProfile), saved.account?.let(store::loadReadings).orEmpty())
         }) { result ->
-            result.onSuccess { (saved, cachedProfile) ->
+            result.onSuccess { (saved, cachedProfile, readings) ->
                 snapshot = saved
                 profile = cachedProfile
+                readingAccount = saved.account
+                readings.forEach { (id, reading) -> readingCache.put(id, CachedReading(0L, 0L, reading, failed = false)) }
             }
             setState(State.IDLE)
             val callbacks = loadedCallbacks.toList()
@@ -133,8 +159,84 @@ internal class WeReadController private constructor(private val context: Context
             if (update != null) {
                 if (update.first.session == null) invalidateProfileRequest()
                 snapshot = update.first
+                if (update.second == null) snapshot.session?.let { active ->
+                    readingRejectedSession = null
+                    snapshot.shelf?.let { openHistory.confirm(active.account, it.books) }
+                }
             }
             setState(State.IDLE, update?.second ?: if (result.isFailure) Notice.SYNC_FAILED else null)
+        }
+    }
+
+    fun showReading(owner: Any, books: List<WeReadEntry.Book>, changed: (String, BookReading?) -> Unit) {
+        val visible = books.distinctBy { it.id }
+        val versions = visible.mapTo(HashSet()) { it.id to it.readAt }
+        val attempts = readingSubscription?.takeIf { it.owner === owner }?.attempts.orEmpty()
+            .filterKeys { it in versions }.toMutableMap()
+        readingSubscription = ReadingSubscription(owner, visible, changed, attempts)
+        visible.forEach { changed(it.id, readingCache.get(it.id)?.reading) }
+        loadNextReading()
+    }
+
+    fun hideReading(owner: Any) {
+        if (readingSubscription?.owner !== owner) return
+        readingSubscription = null
+        main.removeCallbacks(nextReading)
+    }
+
+    fun refreshReadingAfterOpen(bookId: String) {
+        readingCache.get(bookId)?.let { readingCache.put(bookId, it.copy(nextCheck = 0)) }
+        if (readingInFlight == bookId) readingInvalidated = true
+    }
+
+    private fun loadNextReading() {
+        main.removeCallbacks(nextReading)
+        val subscription = readingSubscription ?: return
+        if (readingInFlight != null || state != State.IDLE) return
+        val session = snapshot.session ?: return
+        if (session === readingRejectedSession) return
+        val now = SystemClock.elapsedRealtime()
+        val probes = subscription.books.map { book ->
+            val cached = readingCache.get(book.id)?.takeIf { it.readAt == book.readAt }
+            ReadingProbe(book, subscription.attempts[book.id to book.readAt] ?: 0, cached?.nextCheck ?: 0L, cached?.failed == true)
+        }
+        val probe = probes.nextReadingProbe(now)
+        if (probe == null) {
+            probes.asSequence().filter { it.eligible && it.failed && it.nextCheck > now }.minOfOrNull { it.nextCheck }
+                ?.let { main.postDelayed(nextReading, it - now) }
+            return
+        }
+        val book = probe.book
+        val version = book.id to book.readAt
+        subscription.attempts[version] = probe.attempts + 1
+        readingInFlight = book.id
+        readingInvalidated = false
+        runTask({ WeReadWeb.reading(session, book.id) }, readingWorker) { result ->
+            readingInFlight = null
+            val current = readingSubscription
+            if (snapshot.session !== session || readingInvalidated || state == State.SAVING) {
+                current?.attempts?.remove(version)
+            } else if (result.exceptionOrNull() is WeReadWeb.Expired) {
+                current?.attempts?.remove(version)
+                readingRejectedSession = session
+            } else {
+                val previous = readingCache.get(book.id)?.reading
+                val value = result.getOrNull() ?: previous
+                val next = SystemClock.elapsedRealtime() + if (result.isSuccess) 120_000L else 30_000L
+                readingCache.put(book.id, CachedReading(book.readAt, next, value, result.isFailure))
+                if (value != previous) {
+                    saveReadings(session.account)
+                    if (current?.books?.any { it.id == book.id } == true) current.changed(book.id, value)
+                }
+            }
+            loadNextReading()
+        }
+    }
+
+    private fun saveReadings(account: String) {
+        val readings = readingCache.snapshot().mapNotNull { (id, cached) -> cached.reading?.let { id to it } }.toMap()
+        worker.execute {
+            try { store.saveReadings(account, readings) } catch (_: Exception) { }
         }
     }
 
@@ -178,6 +280,7 @@ internal class WeReadController private constructor(private val context: Context
         runTask({
             store.save(WeReadSnapshot())
             store.clearProfile()
+            store.clearReadings()
         }) { result ->
             if (result.isSuccess) {
                 WeReadCovers.get(context).clear()
@@ -235,7 +338,10 @@ internal class WeReadController private constructor(private val context: Context
         val after = WeReadSnapshot(session.account, session, snapshot.shelf.takeUnless { changedAccount })
         // Do not show the old account's shelf with new account credentials, even if the sync fails.
         runTask({
-            if (changedAccount) store.clearProfile()
+            if (changedAccount) {
+                store.clearProfile()
+                store.clearReadings()
+            }
             store.save(after)
             val reopened = store.load().session
             if (reopened?.account != session.account || reopened.cookies != session.cookies) throw IOException()
@@ -275,11 +381,18 @@ internal class WeReadController private constructor(private val context: Context
     private fun setState(value: State, message: Notice? = null) {
         state = value
         notice = message
+        if (readingAccount != snapshot.account) {
+            readingSubscription?.let { hideReading(it.owner) }
+            readingAccount = snapshot.account
+            readingCache.evictAll()
+            readingRejectedSession = null
+        }
         observers.toList().forEach { it() }
+        loadNextReading()
     }
 
-    private fun <T> runTask(task: () -> T, completion: (Result<T>) -> Unit) {
-        worker.execute {
+    private fun <T> runTask(task: () -> T, executor: Executor = worker, completion: (Result<T>) -> Unit) {
+        executor.execute {
             val result = try { Result.success(task()) } catch (e: Exception) { Result.failure(e) }
             main.post { completion(result) }
         }

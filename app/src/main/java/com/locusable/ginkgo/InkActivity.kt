@@ -43,6 +43,7 @@ import com.locusable.ginkgo.launcher.LauncherPage
 import com.locusable.ginkgo.settings.InkPreferences
 import com.locusable.ginkgo.settings.ShelfSources
 import com.locusable.ginkgo.shelf.HiddenBooks
+import com.locusable.ginkgo.shelf.ReadingCalendar
 import com.locusable.ginkgo.shelf.ShelfEntry
 import com.locusable.ginkgo.shelf.ShelfSort
 import com.locusable.ginkgo.shelf.cover.ShelfCovers
@@ -89,13 +90,17 @@ import com.locusable.ginkgo.ui.horizontal
 import com.locusable.ginkgo.ui.label
 import com.locusable.ginkgo.ui.page.APP_COLUMNS
 import com.locusable.ginkgo.ui.page.HOME_RECENT_BOOK_LIMIT
+import com.locusable.ginkgo.ui.page.HomeLayout
 import com.locusable.ginkgo.ui.page.SettingsPage
 import com.locusable.ginkgo.ui.page.ShelfFolderWindow
 import com.locusable.ginkgo.ui.page.ShelfPageModel
+import com.locusable.ginkgo.ui.page.ShelfProgress
 import com.locusable.ginkgo.ui.page.ShelfRowCovers
+import com.locusable.ginkgo.ui.page.WeReadReadingTarget
 import com.locusable.ginkgo.ui.page.showAbout
 import com.locusable.ginkgo.ui.page.showApps
 import com.locusable.ginkgo.ui.page.showHome
+import com.locusable.ginkgo.ui.page.showReadingCalendar
 import com.locusable.ginkgo.ui.page.showShelf
 import com.locusable.ginkgo.ui.paperButton
 import com.locusable.ginkgo.ui.paperDialog
@@ -111,6 +116,7 @@ import com.locusable.ginkgo.ui.tileScroll
 import com.locusable.ginkgo.update.UpdateFlow
 import com.locusable.ginkgo.wallpaper.ShelfWallpaper
 import java.io.File
+import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -190,7 +196,9 @@ class InkActivity : Activity() {
     private var observingWeRead = false
     private var recentLocalBooks: List<FolderItem>? = null
     private var recentLocalRequest = 0
+    private var homeReadingTarget: WeReadReadingTarget? = null
     private var renderedRecentBooks = emptyList<ShelfEntry>()
+    private var renderedReadingCalendar: ReadingCalendar? = null
     private var renderedHiddenBooks: HiddenBooks? = null
     private var renderedShelfSources: ShelfSources? = null
     private var renderedOnlineCovers = emptyList<WeReadCovers.Target>()
@@ -204,6 +212,7 @@ class InkActivity : Activity() {
         if (previous?.account != current.account && weReadGroup != null) dismissShelfFolder(refreshRoot = false)
         if (page == LauncherPage.HOME) {
             if (previous?.account != current.account || renderedRecentBooks != homeBooks() ||
+                renderedReadingCalendar != readingCalendar() ||
                 (loaded && renderedRecentBooks.isEmpty() && recentLocalBooks != null)) {
                 render(scrollY = body?.scrollY ?: 0)
             } else if (previous?.session?.cookies != current.session?.cookies) {
@@ -256,7 +265,10 @@ class InkActivity : Activity() {
         observeWeRead()
         // onPause cancels outstanding loads; resume them even if refresh kept the same views.
         if (page == LauncherPage.SHELF) refreshVisibleShelfCovers()
-        else if (body === previousBody) bindOnlineCovers()
+        else if (body === previousBody) {
+            bindOnlineCovers()
+            showWeReadReading(listOfNotNull(homeReadingTarget))
+        }
         refreshReadingData()
         if (resumeWallpaperExport) {
             resumeWallpaperExport = false
@@ -289,6 +301,7 @@ class InkActivity : Activity() {
         pendingBook = null
         cancelFolderRead()
         resumed = false
+        weRead.hideReading(this)
         if (page == LauncherPage.SHELF) refreshVisibleShelfCovers()
         loginDialog?.dismiss()
         cancelWallpaperExport()
@@ -340,7 +353,7 @@ class InkActivity : Activity() {
             (page == LauncherPage.APPS && renderedPins != prefs.pinned()) ||
             (page == LauncherPage.SHELF && (shelfOrderDirty || renderedShelfSources != prefs.shelfSources ||
                 renderedHiddenBooks != prefs.hiddenBooks(weRead.snapshot.account))) ||
-            (page == LauncherPage.HOME && renderedRecentBooks != homeBooks())) {
+            (page == LauncherPage.HOME && (renderedRecentBooks != homeBooks() || renderedReadingCalendar != readingCalendar()))) {
             apps = current
             render(scrollY = body?.scrollY ?: 0)
         }
@@ -419,12 +432,15 @@ class InkActivity : Activity() {
         val sort = if (page == LauncherPage.SHELF) ShelfSort.LAST_OPENED else ShelfSort.NAME
         val opened = if (withBooks) prefs.folderOpenTimes() else emptyMap()
         val onlineOpened = if (withBooks) weReadHistory.times(weRead.snapshot.account) else emptyMap()
-        val content = column().apply { setPadding(0, 0, 0, dp(PAGE_BOTTOM_DP)) }
+        val content = (if (page == LauncherPage.HOME) HomeLayout(this) else column()).apply {
+            setPadding(0, 0, 0, dp(PAGE_BOTTOM_DP))
+        }
         val coverTargets = mutableListOf<ShelfCovers.Target>()
         val onlineCoverTargets = mutableListOf<WeReadCovers.Target>()
         var grid: ListView? = null
+        homeReadingTarget = null
         when (page) {
-            LauncherPage.HOME -> fillHome(content, coverTargets, onlineCoverTargets, opened, onlineOpened)
+            LauncherPage.HOME -> fillHome(content as HomeLayout, coverTargets, onlineCoverTargets, opened, onlineOpened)
             LauncherPage.APPS -> {
                 val pins = prefs.pinned()
                 renderedPins = pins
@@ -441,7 +457,7 @@ class InkActivity : Activity() {
             LauncherPage.SETTINGS -> settingsPage.render(content, weRead.profile)
         }
         shelfViewport = if (page == LauncherPage.SHELF) grid?.let { watchShelfRows(it, opened) } else null
-        val view = if (grid == null) ScrollView(this).apply {
+        val view = if (content is HomeLayout) content else if (grid == null) ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -463,8 +479,9 @@ class InkActivity : Activity() {
             covers.show(coverTargets, sort, opened) { location -> mosaicRevisions[location.id] ?: 0 }
             renderedOnlineCovers = onlineCoverTargets
             bindOnlineCovers()
+            showWeReadReading(listOfNotNull(homeReadingTarget))
         }
-        if (grid == null && scrollY > 0) {
+        if (view is ScrollView && scrollY > 0) {
             view.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw(): Boolean {
                     view.viewTreeObserver.removeOnPreDrawListener(this)
@@ -505,6 +522,18 @@ class InkActivity : Activity() {
         }
         renderedOnlineCovers = rows.flatMap { it.online }
         bindOnlineCovers()
+        showWeReadReading(rows.flatMap { it.reading })
+    }
+
+    private fun showWeReadReading(targets: List<WeReadReadingTarget>) {
+        if (targets.isEmpty() || !resumed || !prefs.shelfSources.weRead) {
+            weRead.hideReading(this)
+            return
+        }
+        val byId = targets.groupBy { it.book.id }
+        weRead.showReading(this, byId.values.map { it.first().book }) { id, value ->
+            byId[id]?.forEach { it.display(value) }
+        }
     }
 
     private fun bindOnlineCovers() {
@@ -517,19 +546,30 @@ class InkActivity : Activity() {
     }
 
     private fun fillHome(
-        content: LinearLayout, localCovers: MutableList<ShelfCovers.Target>, onlineCovers: MutableList<WeReadCovers.Target>,
+        content: HomeLayout, localCovers: MutableList<ShelfCovers.Target>, onlineCovers: MutableList<WeReadCovers.Target>,
         opened: Map<String, Long>, onlineOpened: Map<String, Long>,
     ) {
         val books = homeBooks(opened, onlineOpened)
+        val calendar = readingCalendar()
         renderedRecentBooks = books
-        content.showHome(
+        renderedReadingCalendar = calendar
+        content.recentBooks = content.showHome(
             books,
             booksReady = recentLocalBooks != null && weRead.state != WeReadController.State.LOADING,
             featuredCover = { book -> resumeCover(book, localCovers, onlineCovers) },
+            bindReading = { book, display -> homeReadingTarget = WeReadReadingTarget(book, display) },
             bindAuthor = { book, display -> bindBookAuthor(book, localCovers, display) },
             recentBookTile = { book -> shelfTile(book, localCovers, onlineCovers, ShelfSort.NAME, onlineOpened) },
             openBook = ::openShelfEntry,
         )
+        if (calendar.counts.any { it > 0 }) content.showReadingCalendar(calendar)
+    }
+
+    private fun readingCalendar(): ReadingCalendar {
+        val today = LocalDate.now()
+        val local = prefs.dailyBookCounts(today)
+        val online = weReadHistory.dailyBookCounts(weRead.snapshot.account, today)
+        return ReadingCalendar(today, if (online == null) local else local.zip(online, Int::plus))
     }
 
     private fun homeBooks(
@@ -560,7 +600,7 @@ class InkActivity : Activity() {
         val name = item.label
         contentDescription = if (pinned) "$name，已置顶" else name
         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        setPadding(dp(2), 0, dp(2), 0)
+        setPadding(dp(2), dp(6), dp(2), 0)
         val tileWidth = (resources.configuration.screenWidthDp - 2 * PAGE_INSET_DP -
             (APP_COLUMNS - 1) * TILE_COLUMN_GAP_DP) / APP_COLUMNS
         val iconSize = minOf(APP_ICON_DP, (tileWidth - 2 * (APP_PIN_DP + 4)).coerceAtLeast(1))
@@ -627,7 +667,7 @@ class InkActivity : Activity() {
         model: ShelfPageModel, sort: ShelfSort, onlineOpened: Map<String, Long>, hidden: HiddenBooks,
     ): ListView? = showShelf(model, ::requestBooksPermission) { entry, covers ->
         shelfTile(entry, covers.local, covers.online, sort, onlineOpened,
-            hiddenOnHome = entry in hidden, rootShelf = !model.inFolder)
+            hiddenOnHome = entry in hidden, rootShelf = !model.inFolder, reading = covers.reading)
     }
 
     private fun openShelfGroup(group: String) {
@@ -639,6 +679,7 @@ class InkActivity : Activity() {
     }
 
     private fun openWeReadBook(book: WeReadEntry.Book) {
+        val requestedAt = System.currentTimeMillis()
         if (!tryStart(WeReadBookLink.intent(book.id))) {
             val fallback = WeReadBookLink.fallback(book.readerLink)
             if (fallback == null || !tryStart(fallback)) {
@@ -646,7 +687,9 @@ class InkActivity : Activity() {
                 return
             }
         }
-        weRead.snapshot.account?.let { weReadHistory.record(it, book.id) }
+        weRead.snapshot.account?.let { weReadHistory.record(it, book.id, requestedAt) }
+        weRead.refreshReadingAfterOpen(book.id)
+        weRead.hideReading(this)
         shelfOrderDirty = true
     }
 
@@ -681,7 +724,7 @@ class InkActivity : Activity() {
                     toast("未找到支持续读链接的多看阅读器")
                     return@runOnUiThread
                 }
-                prefs.recordBookOpen(item.location)
+                prefs.recordBookOpen(item.location, bookId)
                 File(item.location.id).parent?.let { id -> mosaicRevisions[id] = (mosaicRevisions[id] ?: 0) + 1 }
                 shelfOrderDirty = true
             }
@@ -691,41 +734,55 @@ class InkActivity : Activity() {
     private fun shelfTile(
         entry: ShelfEntry, localCovers: MutableList<ShelfCovers.Target>, onlineCovers: MutableList<WeReadCovers.Target>,
         sort: ShelfSort, onlineOpened: Map<String, Long>, hiddenOnHome: Boolean = false, rootShelf: Boolean = false,
-    ): View = coverTile(entry.displayTitle, entry.directory, online = entry is ShelfEntry.Online, hiddenOnHome = hiddenOnHome,
-        rootShelf = rootShelf, bind = { cover ->
-        when {
-            !entry.directory -> bindBookCover(entry, cover, localCovers, onlineCovers)
-            entry is ShelfEntry.Local -> localCovers.add(ShelfCovers.Target.Directory(entry.item.location) { faces ->
-                if (faces.isNotEmpty() || rootShelf) cover.showFolderPreview(faces, rootShelf = rootShelf)
-                else cover.showCoverTitle(entry.displayTitle)
-            })
-            entry is ShelfEntry.Online -> {
-                val group = entry.entry as WeReadEntry.Group
-                val books = group.books.map(ShelfEntry::Online).orderedOnShelf(sort, emptyMap(), onlineOpened).take(4)
-                    .map { it.entry as WeReadEntry.Book }
-                val faces = books.map { ShelfCovers.Face(it.name, null) }.toMutableList()
-                if (faces.isNotEmpty()) cover.showFolderPreview(faces, fileNames = false, rootShelf = rootShelf)
-                for ((index, book) in books.withIndex()) {
-                    onlineCovers.add(WeReadCovers.Target(book) { bitmap ->
-                        faces[index] = ShelfCovers.Face(book.name, bitmap)
-                        cover.showFolderPreview(faces, fileNames = false, rootShelf = rootShelf)
+        reading: MutableList<WeReadReadingTarget>? = null,
+    ): View {
+        val onlineBook = (entry as? ShelfEntry.Online)?.entry as? WeReadEntry.Book
+        val progress = if (onlineBook != null && reading != null) ShelfProgress(this) else null
+        return coverTile(entry.displayTitle, entry.directory, online = entry is ShelfEntry.Online, hiddenOnHome = hiddenOnHome,
+            rootShelf = rootShelf, progress = progress, bind = { cover ->
+                when {
+                    !entry.directory -> bindBookCover(entry, cover, localCovers, onlineCovers)
+                    entry is ShelfEntry.Local -> localCovers.add(ShelfCovers.Target.Directory(entry.item.location) { faces ->
+                        if (faces.isNotEmpty() || rootShelf) cover.showFolderPreview(faces, rootShelf = rootShelf)
+                        else cover.showCoverTitle(entry.displayTitle)
+                    })
+                    entry is ShelfEntry.Online -> {
+                        val group = entry.entry as WeReadEntry.Group
+                        val books = group.books.map(ShelfEntry::Online).orderedOnShelf(sort, emptyMap(), onlineOpened).take(4)
+                            .map { it.entry as WeReadEntry.Book }
+                        val faces = books.map { ShelfCovers.Face(it.name, null) }.toMutableList()
+                        if (faces.isNotEmpty()) cover.showFolderPreview(faces, fileNames = false, rootShelf = rootShelf)
+                        for ((index, book) in books.withIndex()) {
+                            onlineCovers.add(WeReadCovers.Target(book) { bitmap ->
+                                faces[index] = ShelfCovers.Face(book.name, bitmap)
+                                cover.showFolderPreview(faces, fileNames = false, rootShelf = rootShelf)
+                            })
+                        }
+                    }
+                }
+            }) { openShelfEntry(entry) }.apply {
+            if (!entry.directory) {
+                val author = context.bookAuthorLabel()
+                val description = contentDescription
+                fun describe() {
+                    contentDescription = "$description，作者：${author.text}" +
+                        (progress?.let { "，已读 ${it.percent}%" } ?: "")
+                }
+                describe()
+                addView(author, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+                bindBookAuthor(entry, localCovers) { name ->
+                    author.text = name
+                    describe()
+                }
+                if (reading != null && onlineBook != null && progress != null) {
+                    reading.add(WeReadReadingTarget(onlineBook) { value ->
+                        progress.show(value?.percent ?: 0)
+                        describe()
                     })
                 }
             }
+            bookVisibilityAction(entry, hiddenOnHome)
         }
-    }) { openShelfEntry(entry) }.apply {
-        if (!entry.directory) {
-            val author = context.bookAuthorLabel()
-            val description = contentDescription
-            fun showAuthor(name: String) {
-                author.text = name
-                contentDescription = "$description，作者：$name"
-            }
-            showAuthor(author.text.toString())
-            addView(author, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
-            bindBookAuthor(entry, localCovers, ::showAuthor)
-        }
-        bookVisibilityAction(entry, hiddenOnHome)
     }
 
     private fun bindBookAuthor(book: ShelfEntry, localCovers: MutableList<ShelfCovers.Target>, display: (String) -> Unit) {
@@ -741,7 +798,7 @@ class InkActivity : Activity() {
         book: ShelfEntry, localCovers: MutableList<ShelfCovers.Target>, onlineCovers: MutableList<WeReadCovers.Target>,
     ): View = CoverFrame().apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        val artwork = FrameLayout(context).apply { showCoverTitle(book.displayTitle, compact = true) }
+        val artwork = FrameLayout(context).apply { showCoverTitle(book.displayTitle, rootShelf = true) }
         addView(artwork, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         bindBookCover(book, artwork, localCovers, onlineCovers)
     }
@@ -762,7 +819,7 @@ class InkActivity : Activity() {
 
     private fun coverTile(
         name: String, directory: Boolean, online: Boolean, hiddenOnHome: Boolean, rootShelf: Boolean,
-        bind: (FrameLayout) -> Unit, open: () -> Unit,
+        progress: ShelfProgress?, bind: (FrameLayout) -> Unit, open: () -> Unit,
     ) = column().apply {
         contentDescription = buildString {
             if (directory) append("目录，")
@@ -777,6 +834,9 @@ class InkActivity : Activity() {
         val cover = CoverFrame(outlined = !rootShelf || !directory).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(artwork, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            if (progress != null) addView(progress, FrameLayout.LayoutParams(MATCH_PARENT, dp(1) + dp(2), Gravity.BOTTOM).apply {
+                setMargins(dp(1), 0, dp(1), dp(1))
+            })
             if (hiddenOnHome) addView(InkGlyph(this@InkActivity, InkGlyph.Kind.EYE_OFF, sizeDp = 17).apply {
                 background = paperShape(LINE)
             }, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END).apply {
@@ -847,7 +907,7 @@ class InkActivity : Activity() {
     private fun FrameLayout.showFolderPreview(faces: List<ShelfCovers.Face>, fileNames: Boolean = true, rootShelf: Boolean = false) {
         removeAllViews()
         setBackgroundColor(if (rootShelf) Color.TRANSPARENT else 0xFFE6E6E6.toInt())
-        val gutter = if (rootShelf) dp(4) else 0
+        val gutter = if (rootShelf) dp(3) else 0
         addView(column().apply {
             repeat(2) { line ->
                 addView(horizontal().apply {
@@ -869,9 +929,7 @@ class InkActivity : Activity() {
                     if (line > 0) topMargin = gutter
                 })
             }
-        }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply {
-            if (rootShelf) setMargins(dp(7), dp(11), dp(7), dp(11))
-        })
+        }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     private fun navigateFolder(trail: List<FolderLocation>) {

@@ -2,6 +2,9 @@ package com.locusable.ginkgo.ui.page
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
@@ -10,12 +13,15 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.ListView
+import com.locusable.ginkgo.shelf.BookReading
 import com.locusable.ginkgo.shelf.ShelfEntry
 import com.locusable.ginkgo.shelf.cover.ShelfCovers
 import com.locusable.ginkgo.shelf.weread.WeReadCovers
+import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.ui.ACTION_HEIGHT_DP
 import com.locusable.ginkgo.ui.CAPTION_TEXT_SP
 import com.locusable.ginkgo.ui.DIALOG_TITLE_SP
+import com.locusable.ginkgo.ui.INK
 import com.locusable.ginkgo.ui.InkGlyph
 import com.locusable.ginkgo.ui.LINE
 import com.locusable.ginkgo.ui.PaperRow
@@ -41,6 +47,9 @@ private const val FOLDER_COLUMNS = 3
 private const val SHELF_COLUMN_GAP_DP = 14
 private const val SHELF_ROW_GAP_DP = 16
 
+internal fun Context.shelfBookWidth(contentWidth: Int) =
+    (contentWidth - (SHELF_COLUMNS - 1) * dp(SHELF_COLUMN_GAP_DP)) / SHELF_COLUMNS
+
 private fun LinearLayout.shelfFolderWidth(shelfWidth: Int): Int {
     val gap = context.dp(TILE_COLUMN_GAP_DP)
     val shelfTilesWidth = shelfWidth - (SHELF_COLUMNS - 1) * gap
@@ -57,6 +66,36 @@ internal data class ShelfPageModel(
 internal class ShelfRowCovers {
     val local = mutableListOf<ShelfCovers.Target>()
     val online = mutableListOf<WeReadCovers.Target>()
+    val reading = mutableListOf<WeReadReadingTarget>()
+}
+
+internal data class WeReadReadingTarget(val book: WeReadEntry.Book, val display: (BookReading?) -> Unit)
+
+internal class ShelfProgress(context: Context) : View(context) {
+    private val paint = Paint()
+    private val separator = context.dp(1).toFloat()
+    var percent = 0
+        private set
+
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    override fun onDraw(canvas: Canvas) {
+        val end = width.toFloat()
+        val bottom = height.toFloat()
+        val filled = end * percent / 100f
+        paint.color = Color.WHITE
+        canvas.drawRect(0f, 0f, end, separator, paint)
+        paint.color = LINE
+        canvas.drawRect(filled, separator, end, bottom, paint)
+        paint.color = INK
+        canvas.drawRect(0f, separator, filled, bottom, paint)
+    }
+
+    fun show(progress: Int) {
+        if (percent == progress) return
+        percent = progress
+        invalidate()
+    }
 }
 
 internal fun LinearLayout.showShelf(
