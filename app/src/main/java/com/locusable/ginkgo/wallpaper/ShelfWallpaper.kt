@@ -32,7 +32,6 @@ import kotlin.math.sin
 
 internal object ShelfWallpaper {
     private const val ANGLE = 15f
-    private const val ROWS = 4
     private const val DIRECTORY = "Wallpaper"
     private const val MAX_PIXELS = 8_000_000L
     val saveDirectory: String
@@ -43,28 +42,29 @@ internal object ShelfWallpaper {
     /** Only include tiles that intersect the visible canvas, not all tiles in the rotated bounding box. */
     fun layout(width: Int, height: Int): Layout {
         require(width in 120..8192 && height in 120..8192 && width.toLong() * height <= MAX_PIXELS)
+        val shortEdge = minOf(width, height).toFloat()
+        val faceWidth = shortEdge / 2.85f
+        val faceHeight = faceWidth * 1.5f
+        val stepX = faceWidth + shortEdge * 0.012f
+        val stepY = faceHeight + shortEdge * 0.012f
         val angle = Math.toRadians(ANGLE.toDouble())
         val c = cos(angle).toFloat()
         val s = sin(angle).toFloat()
-        val gap = minOf(width, height) * 0.012f
-        // Include the diagonal corners so no extra row is needed at the edges.
-        val stepY = (height * c + width * s) / ROWS
-        val faceHeight = stepY - gap
-        val faceWidth = faceHeight / 1.5f
-        val stepX = faceWidth + gap
         val canvasX = width / 2f
         val canvasY = height / 2f
         val rotatedCanvasX = c * canvasX + s * canvasY
+        val rotatedCanvasY = s * canvasX + c * canvasY
         val halfW = faceWidth / 2f
         val halfH = faceHeight / 2f
         val rotatedFaceX = c * halfW + s * halfH
         val rotatedFaceY = s * halfW + c * halfH
         val columns = ceil((rotatedCanvasX + halfW) / stepX + 0.5f).toInt()
+        val rows = ceil((rotatedCanvasY + halfH) / stepY).toInt()
         val slots = buildList {
-            for (row in 0 until ROWS) for (column in -columns..columns) {
+            for (row in -rows..rows) for (column in -columns..columns) {
                 val x = (column + 0.5f) * stepX
-                val y = (row + 0.5f - ROWS / 2f) * stepY
-                if (abs(x) >= rotatedCanvasX + halfW) continue
+                val y = row * stepY
+                if (abs(x) >= rotatedCanvasX + halfW || abs(y) >= rotatedCanvasY + halfH) continue
                 if (abs(c * x - s * y) >= canvasX + rotatedFaceX || abs(s * x + c * y) >= canvasY + rotatedFaceY) continue
                 add(RectF(canvasX + x - halfW, canvasY + y - halfH, canvasX + x + halfW, canvasY + y + halfH))
             }
