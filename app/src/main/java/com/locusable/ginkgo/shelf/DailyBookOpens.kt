@@ -9,6 +9,8 @@ internal const val READING_CALENDAR_WEEKS = 20
 
 private fun LocalDate.readingWindowStart() = minusDays((READING_CALENDAR_WEEKS - 1) * 7L + dayOfWeek.value - 1)
 
+internal fun LocalDate.readingWindowDays() = (toEpochDay() - readingWindowStart().toEpochDay() + 1).toInt()
+
 internal data class ReadingCalendar(val today: LocalDate, val counts: List<Int>) {
     val firstDay = today.readingWindowStart()
 
@@ -19,8 +21,7 @@ internal class DailyBookOpens(private val prefs: SharedPreferences) {
     fun counts(today: LocalDate): List<Int> {
         val stored = prefs.all
         val first = today.readingWindowStart().toEpochDay()
-        val days = (today.toEpochDay() - first + 1).toInt()
-        return List(days) { (stored[key(first + it)] as? Set<*>)?.size ?: 0 }
+        return List(today.readingWindowDays()) { (stored[key(first + it)] as? Set<*>)?.size ?: 0 }
     }
 
     fun record(edit: SharedPreferences.Editor, id: String, time: Long, reset: Boolean = false) {

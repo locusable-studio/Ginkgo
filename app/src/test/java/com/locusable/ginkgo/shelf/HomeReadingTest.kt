@@ -1,0 +1,77 @@
+package com.locusable.ginkgo.shelf
+
+import com.locusable.ginkgo.settings.ShelfSources
+import com.locusable.ginkgo.shelf.local.FolderItem
+import com.locusable.ginkgo.shelf.local.FolderLocation
+import com.locusable.ginkgo.shelf.weread.WeReadEntry
+import java.time.LocalDate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HomeReadingTest {
+    private val today = LocalDate.of(2026, 12, 1) // Tuesday; the last week is partial.
+    private val localBook = FolderItem(FolderLocation("/Books/local.epub", "local.epub"), false, 0, 1)
+    private val onlineBook = WeReadEntry.Book("online", "Online", 0, null, null)
+    private val local = HomeReadingSource(listOf(localBook), mapOf(localBook.location.id to 100L), counts(2))
+    private val online = HomeReadingSource(listOf(onlineBook), mapOf(onlineBook.id to 200L), counts(3))
+    private val hidden = HiddenBooks(emptySet(), emptySet())
+
+    @Test fun bothEnabledSelectsNewestBookAndCombinesDailyCounts() {
+        val model = homeReadingModel(today, ShelfSources(true, true), hidden, { local }, { online })
+        assertEquals(ShelfEntry.Online(onlineBook), model.featured)
+        assertEquals(counts(5), model.calendar.counts)
+        assertCalendarWindow(model.calendar)
+    }
+
+    @Test fun disablingWeReadFallsBackToLocalAndReenablingRestoresItsHistory() {
+        val localOnly = homeReadingModel(today, ShelfSources(true, false), hidden, { local }) {
+            error("Disabled WeRead source was read")
+        }
+        assertEquals(ShelfEntry.Local(localBook), localOnly.featured)
+        assertEquals(counts(2), localOnly.calendar.counts)
+
+        val restored = homeReadingModel(today, ShelfSources(true, true), hidden, { local }, { online })
+        assertEquals(ShelfEntry.Online(onlineBook), restored.featured)
+        assertEquals(counts(5), restored.calendar.counts)
+    }
+
+    @Test fun disablingLocalUsesOnlyWeRead() {
+        val model = homeReadingModel(today, ShelfSources(false, true), hidden,
+            { error("Disabled local source was read") }, { online })
+        assertEquals(ShelfEntry.Online(onlineBook), model.featured)
+        assertEquals(counts(3), model.calendar.counts)
+    }
+
+    @Test fun disablingBothLeavesAnEmptyFullCalendarAndNoFeaturedBook() {
+        val model = homeReadingModel(today, ShelfSources(false, false), hidden,
+            { error("Disabled local source was read") }, { error("Disabled WeRead source was read") })
+        assertNull(model.featured)
+        assertTrue(model.calendar.counts.all { it == 0 })
+        assertCalendarWindow(model.calendar)
+    }
+
+    @Test fun sinkingABookExcludesItFromContinueReadingButNotFromDailyCounts() {
+        val model = homeReadingModel(today, ShelfSources(true, true), hidden.copy(online = setOf(onlineBook.id)),
+            { local }, { online })
+        assertEquals(ShelfEntry.Local(localBook), model.featured)
+        assertEquals(counts(5), model.calendar.counts)
+    }
+
+    @Test fun WeReadCanResumeFromSyncedRecencyWithoutCountingItAsAnOpenFromGinkgo() {
+        val syncedBook = onlineBook.copy(readAt = 200)
+        val model = homeReadingModel(today, ShelfSources(false, true), hidden,
+            { error("Disabled local source was read") }, { HomeReadingSource(listOf(syncedBook), emptyMap(), null) })
+        assertEquals(ShelfEntry.Online(syncedBook), model.featured)
+        assertEquals(counts(0), model.calendar.counts)
+    }
+
+    private fun counts(last: Int) = List(135) { if (it == 134) last else 0 }
+
+    private fun assertCalendarWindow(calendar: ReadingCalendar) {
+        assertEquals(LocalDate.of(2026, 7, 20), calendar.firstDay)
+        assertEquals(135, calendar.counts.size)
+        assertEquals(today, calendar.dayAt(calendar.counts.lastIndex))
+    }
+}

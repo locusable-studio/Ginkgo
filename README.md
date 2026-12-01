@@ -30,7 +30,9 @@ Ginkgo brings local and WeRead books into one shelf. Tapping a book opens the or
 - **Duokan:** Ginkgo shows books from `Books/` and passes only the book ID to Duokan. After copying new books, open **Duokan Desktop → Bookshelf** to refresh the shelf. Ginkgo may list a new book before Duokan indexes it, but its deep link will not work until the book is indexed.
 - **WeRead:** Sign in under **Settings → Account → WeRead** in Ginkgo to sync your shelf. Sign in separately in the **WeRead e-ink app** to read. Signing in to one does not sign you in to the other.
 
-Home always shows Continue Reading and a 20-week reading calendar, even before any books have been opened. The calendar counts distinct books opened per day from Ginkgo. For both Duokan and WeRead, it records the open when Android accepts the request, without waiting for confirmation from the reading app.
+Home always shows Continue Reading and a 20-week reading calendar, even before any books have been opened. The shelf-source switches also apply to both Home sections: a disabled source does not contribute books or daily counts, and re-enabling it restores its retained history.
+
+The calendar counts distinct books opened per day from Ginkgo. For both Duokan and WeRead, it records the open when Android accepts the request, without waiting for confirmation from the reading app.
 
 ## Installation
 
