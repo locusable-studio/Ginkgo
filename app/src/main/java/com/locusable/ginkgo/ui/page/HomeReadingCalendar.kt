@@ -56,7 +56,7 @@ private class ReadingScale(counts: List<Int>) {
 
 internal fun LinearLayout.showReadingCalendar(calendar: ReadingCalendar, showDay: (LocalDate) -> Unit) {
     gap(SECTION_GAP_DP)
-    section("阅读记录", "最近 $READING_CALENDAR_WEEKS 周")
+    section("阅读记录", "")
     addView(ReadingCalendarView(context, calendar, showDay), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 }
 
