@@ -1,47 +1,51 @@
 # Ginkgo
 
-[![Android Build](https://github.com/locusable-studio/Ginkgo/actions/workflows/android-release.yml/badge.svg)](https://github.com/locusable-studio/Ginkgo/actions/workflows/android-release.yml)
-![App version](assets/badges/version.svg)
+[![Android 构建状态](https://github.com/locusable-studio/Ginkgo/actions/workflows/android-release.yml/badge.svg)](https://github.com/locusable-studio/Ginkgo/actions/workflows/android-release.yml)
+![应用版本](assets/badges/version.svg)
 ![Android 8.1](assets/badges/android.svg)
 
-An e-ink launcher for the first-generation Xiaomi MiReader (Android 8.1).
+Ginkgo 是为初代小米多看电纸书（Android 8.1）设计的墨水屏桌面。
 
-[**Download the latest APK**](https://github.com/locusable-studio/Ginkgo/releases/latest)
+[**下载最新版 APK**](https://github.com/locusable-studio/Ginkgo/releases/latest)
 
-## Screenshots
+## 界面预览
+
+截图中的书籍为虚构作品，封面为原创插画，阅读记录为示例数据。
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/home.png" width="200" alt="Home"><br>Home</td>
-    <td align="center"><img src="docs/screenshots/apps.png" width="200" alt="Apps"><br>Apps</td>
-    <td align="center"><img src="docs/screenshots/shelf.png" width="200" alt="Bookshelf"><br>Bookshelf</td>
+    <td align="center"><img src="docs/screenshots/home.png" width="200" alt="首页"><br>首页</td>
+    <td align="center"><img src="docs/screenshots/apps.png" width="200" alt="应用"><br>应用</td>
+    <td align="center"><img src="docs/screenshots/shelf.png" width="200" alt="书架"><br>书架</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/settings.png" width="200" alt="Settings"><br>Settings</td>
-    <td align="center"><img src="docs/screenshots/about.png" width="200" alt="About"><br>About</td>
-    <td align="center"><img src="docs/screenshots/wallpaper.png" width="200" alt="Cover wallpaper"><br>Cover wallpaper</td>
+    <td align="center"><img src="docs/screenshots/settings.png" width="200" alt="设置"><br>设置</td>
+    <td align="center"><img src="docs/screenshots/about.png" width="200" alt="关于"><br>关于</td>
+    <td align="center"><img src="docs/screenshots/wallpaper.png" width="200" alt="书架壁纸"><br>书架壁纸</td>
   </tr>
 </table>
 
-## Bookshelf
+## 书架
 
-Ginkgo brings local and WeRead books into one shelf. Tapping a book opens the original reading app via a deep link; Ginkgo does not import or display the book itself.
+本地图书和微信读书的书都在同一个书架上。点按封面即可跳转到对应的阅读应用；Ginkgo 不导入或显示书籍正文。
 
-- **Duokan:** Ginkgo shows books from `Books/` and passes only the book ID to Duokan. After copying new books, open **Duokan Desktop → Bookshelf** to refresh the shelf. Ginkgo may list a new book before Duokan indexes it, but its deep link will not work until the book is indexed.
-- **WeRead:** Sign in under **Settings → Account → WeRead** in Ginkgo to sync your shelf. Sign in separately in the **WeRead e-ink app** to read. Signing in to one does not sign you in to the other.
+- **本地书架（多看）**：Ginkgo 显示 `Books/` 目录里的书，打开时只向多看传递书籍 ID。拷入新书后，请先打开「多看桌面 → 书架」刷新书目。即使 Ginkgo 已显示新书，也要等多看完成索引后才能从 Ginkgo 打开。
+- **微信读书**：在 Ginkgo 的「设置 → 账号」中登录微信读书，即可同步书架。要打开书籍阅读，还需在微信读书墨水屏版中单独登录，两处登录状态不互通。
 
-Home always shows Continue Reading and a 20-week reading calendar, even before any books have been opened. The shelf-source switches also apply to both Home sections: a disabled source does not contribute books or daily counts, and re-enabling it restores its retained history.
+## 首页与阅读记录
 
-The calendar counts distinct books opened per day from Ginkgo. For both Duokan and WeRead, it records the open when Android accepts the request, without waiting for confirmation from the reading app.
+首页始终保留「继续阅读」和「阅读记录」两栏，即使还没打开过书也会显示。「设置 → 书架来源」中的开关对这两栏同样生效：关闭某个来源后，首页不再显示该来源的书，也不把它们计入阅读记录；重新开启后，原有记录会恢复显示。
 
-## Installation
+「阅读记录」日历展示最近 20 周每天从 Ginkgo 打开过多少本书，同一本书一天内打开多次只算一本。无论是多看还是微信读书，只要 Android 接受打开请求，Ginkgo 就会记一次，不等阅读应用确认。因此，日历反映的是打开记录，而非实际阅读时长。
 
-Download the APK from the latest release’s **Assets**, install it, then select Ginkgo when prompted to choose a launcher.
+## 安装与更新
 
-After installation, use **Settings → Tools → Check for updates** to check for a newer release.
+在[最新发布页](https://github.com/locusable-studio/Ginkgo/releases/latest)的 **Assets**（发布文件）中下载 APK 并安装。系统提示选择桌面时，选「Ginkgo」即可。
 
-## License
+安装后，可在「设置 → 工具 → 检查更新」中查看是否有新版本。
 
-Copyright © 2026 Locusable Studio. Ginkgo's source code is released under the [MIT License](LICENSE).
+## 许可证
 
-Third-party artwork and trademarks shown in the screenshots are not covered by this license.
+版权所有 © 2026 Locusable Studio。Ginkgo 源代码采用 [MIT 许可证](LICENSE)。
+
+截图中出现的第三方美术作品和商标不在此许可证的授权范围内。
