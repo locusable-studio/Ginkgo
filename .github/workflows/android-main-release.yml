@@ -1,6 +1,7 @@
 name: Android Build
 
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -16,8 +17,19 @@ concurrency:
   queue: max
 
 jobs:
+  authorize:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Refuse releases outside main
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::拒绝发布：只允许从 main 手动启动发布。请先合并 PR；功能分支和直接推送标签不能发布。'
+            exit 1
+          fi
+
   release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: authorize
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -29,18 +41,19 @@ jobs:
         run: |
           git init -q .
           git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' \
-            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
-          git checkout -q --detach FETCH_HEAD
+            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
+            echo '::error::拒绝发布：main 已更新，请从最新的 main 重新运行。'
+            exit 1
+          fi
+          git checkout -q --detach "$GITHUB_SHA"
       - name: Check version metadata
         run: |
           version=$(sed -nE 's/^[[:space:]]*versionName = "([0-9.]+)"$/\1/p' app/build.gradle.kts)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           grep -Fq ">$version</text>" assets/badges/version.svg
           test -s ".github/release-notes/v$version.md"
-          if [[ "$GITHUB_REF_TYPE" == 'tag' && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo 'The tag must match versionName.' >&2
-            exit 1
-          fi
+          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
       - name: Run unit tests and validate the release build
         env:
           SDK_PLATFORM: android-37.0
@@ -68,7 +81,7 @@ jobs:
         run: |
           export JAVA_HOME="${JAVA_HOME_17_X64:?JDK 17 is required}"
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          version=${GITHUB_REF_NAME#v}
+          version=${RELEASE_TAG#v}
           code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts)
           [[ "$code" =~ ^[1-9][0-9]*$ ]]
           if [[ -z "$GINKGO_RELEASE_KEYSTORE" || -z "$GINKGO_RELEASE_PASSWORD" ]]; then
@@ -94,7 +107,7 @@ jobs:
             exit 1
           fi
           sha256=$(sha256sum "$apk" | cut -d ' ' -f 1)
-          apk_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Ginkgo-$version.apk"
+          apk_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/Ginkgo-$version.apk"
           jq -n --argjson versionCode "$code" --arg versionName "$version" \
             --arg apkUrl "$apk_url" --arg sha256 "$sha256" \
             '{versionCode: $versionCode, versionName: $versionName, apkUrl: $apkUrl, sha256: $sha256}' > dist/update.json
@@ -102,7 +115,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           version=${tag#v}
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
           gh release create "$tag" "dist/Ginkgo-$version.apk" dist/update.json --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Ginkgo $version" --notes-file ".github/release-notes/$tag.md"
