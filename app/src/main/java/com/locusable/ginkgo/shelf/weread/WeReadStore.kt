@@ -21,7 +21,14 @@ internal class WeReadSnapshot(
     val account: String? = null,
     val session: WeReadWeb.Session? = null,
     val shelf: WeReadShelf? = null,
-)
+) {
+    // Called on the worker: observers can compare references instead of walking two large shelves on the UI thread.
+    fun synced(active: WeReadWeb.Session, updated: WeReadShelf): WeReadSnapshot {
+        val sameShelf = updated == shelf
+        if (sameShelf && session === active) return this
+        return WeReadSnapshot(account, active, if (sameShelf) shelf else updated)
+    }
+}
 
 /** One atomic, app-private, non-backup snapshot. The target reader's Keystore is not usable. */
 internal class WeReadStore(context: Context) {
@@ -30,6 +37,10 @@ internal class WeReadStore(context: Context) {
     private val file = AtomicFile(File(directory, "snapshot-v1"))
     private val profileFile = AtomicFile(File(directory, "profile-v1"))
     private val readingFile = AtomicFile(File(directory, "reading-v1"))
+
+    // Accessed on the controller's serial store worker. Only remember successful reads/writes,
+    // so a failed write is retried even when the next server response has identical contents.
+    private var persisted: WeReadSnapshot? = null
 
     fun load(): WeReadSnapshot {
         val json = try {
@@ -42,10 +53,11 @@ internal class WeReadStore(context: Context) {
             jar.keys().asSequence().associateWith { jar.getString(it) }
         }
         return WeReadSnapshot(account, cookies?.let { WeReadWeb.session(account, it) },
-            json.optJSONObject("shelf")?.let { WeReadShelf.parse(it) })
+            json.optJSONObject("shelf")?.let { WeReadShelf.parse(it) }).also { persisted = it }
     }
 
     fun save(snapshot: WeReadSnapshot) {
+        if (snapshot === persisted) return
         val bytes = JSONObject().apply {
             put("account", snapshot.account)
             snapshot.session?.let { put("cookies", JSONObject(it.cookies)) }
@@ -53,6 +65,7 @@ internal class WeReadStore(context: Context) {
         }.toString().toByteArray(Charsets.UTF_8)
         if (bytes.size > MAX_BYTES) throw IOException()
         write(file, bytes)
+        persisted = snapshot
     }
 
     fun loadReadings(account: String): Map<String, BookReading> = try {

@@ -67,6 +67,19 @@ class HomeReadingTest {
         assertEquals(counts(0), model.calendar.counts)
     }
 
+    @Test fun singlePassWinnerMatchesShelfOrderIncludingTiesAndHiddenBooks() {
+        val items = listOf(localBook.copy(isDirectory = true), localBook)
+        val books = listOf("Z", "a", "A", "A", "unopened").mapIndexed { i, name ->
+            onlineBook.copy(id = "$i", name = name)
+        }
+        val opened = books.dropLast(1).associate { it.id to 100L }
+        for (exclude in listOf(emptySet(), setOf("2"), setOf("1", "2", "3"), opened.keys)) {
+            val hiddenBooks = hidden.copy(online = exclude)
+            val expected = recentShelfBooks(items, books, local.opened, opened, hiddenBooks, 1).firstOrNull()
+            assertEquals(expected, mostRecentShelfBook(items, books.reversed(), local.opened, opened, hiddenBooks))
+        }
+    }
+
     private fun counts(last: Int) = List(135) { if (it == 134) last else 0 }
 
     private fun assertCalendarWindow(calendar: ReadingCalendar) {

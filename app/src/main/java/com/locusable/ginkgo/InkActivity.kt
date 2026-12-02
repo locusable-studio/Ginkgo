@@ -36,6 +36,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.locusable.ginkgo.launcher.AppCatalog
+import com.locusable.ginkgo.launcher.AppListCache
 import com.locusable.ginkgo.launcher.AppEntry
 import com.locusable.ginkgo.launcher.LauncherPage
 import com.locusable.ginkgo.settings.InkPreferences
@@ -85,6 +86,7 @@ import com.locusable.ginkgo.ui.dp
 import com.locusable.ginkgo.ui.gap
 import com.locusable.ginkgo.ui.horizontal
 import com.locusable.ginkgo.ui.label
+import com.locusable.ginkgo.ui.notice
 import com.locusable.ginkgo.ui.page.APP_COLUMNS
 import com.locusable.ginkgo.ui.page.SettingsPage
 import com.locusable.ginkgo.ui.page.ShelfFolderWindow
@@ -144,7 +146,9 @@ class InkActivity : Activity() {
         val build = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
         "${info.versionName.orEmpty()}($build)"
     }
-    private var apps = emptyList<AppEntry>()
+    private val appList = lazy {
+        AppListCache(applicationContext, catalog, { resumed && page == LauncherPage.APPS }, { render() })
+    }
     private val visiblePages get() = buildList {
         add(LauncherPage.HOME)
         if (prefs.showAppsTab) add(LauncherPage.APPS)
@@ -196,20 +200,22 @@ class InkActivity : Activity() {
         observedSnapshot = current
         if (previous?.account != current.account && weReadGroup != null) dismissShelfFolder(refreshRoot = false)
         if (page == LauncherPage.HOME) {
-            if (previous?.account != current.account || renderedHome != currentHomeReading()) {
-                render(scrollY = body?.scrollY ?: 0)
+            val accountChanged = previous?.account != current.account
+            val home = if (accountChanged || previous?.shelf !== current.shelf) currentHomeReading() else null
+            if (home != null && (accountChanged || renderedHome != home)) {
+                render(scrollY = body?.scrollY ?: 0, home = home)
             } else if (previous?.session?.cookies != current.session?.cookies) {
                 bindOnlineCovers()
             }
         } else if (page == LauncherPage.SHELF) {
             if (prefs.shelfSources.weRead) {
-                if (previous?.account != current.account || previous?.shelf != current.shelf) {
+                if (previous?.account != current.account || previous?.shelf !== current.shelf) {
                     render()
                 } else if (previous?.session?.cookies != current.session?.cookies) {
                     bindOnlineCovers()
                 }
             }
-        } else if (previous?.shelf != current.shelf || previous?.session != current.session) {
+        } else if (previous?.shelf !== current.shelf || previous?.session != current.session) {
             render(scrollY = body?.scrollY ?: 0)
         }
         if (page == LauncherPage.SETTINGS) {
@@ -252,7 +258,7 @@ class InkActivity : Activity() {
             bindOnlineCovers()
             showWeReadReading(listOfNotNull(homeReadingTarget))
         }
-        refreshReadingData()
+        refreshPageData()
         if (wallpaperExport.isInitialized()) wallpaperExport.value.resume()
     }
 
@@ -269,6 +275,7 @@ class InkActivity : Activity() {
         if (wallpaperExport.isInitialized()) wallpaperExport.value.close()
         folderRequest++
         if (homeReading.isInitialized()) homeReading.value.cancelLoad()
+        if (appList.isInitialized()) appList.value.close()
         folderWorker.shutdownNow()
         covers.close()
         if (weReadCovers.isInitialized()) weReadCovers.value.hide(weReadCoverOwner)
@@ -326,15 +333,14 @@ class InkActivity : Activity() {
     }
 
     private fun refresh() {
-        val current = catalog.apps()
+        val home = if (page == LauncherPage.HOME) currentHomeReading() else null
         // Xiaomi may retain a HOME task and a separate launcher-entry task in the same process.
-        if (body == null || renderedPages != visiblePages || apps != current || page == LauncherPage.SETTINGS ||
+        if (body == null || renderedPages != visiblePages || page == LauncherPage.SETTINGS ||
             (page == LauncherPage.APPS && renderedPins != prefs.pinned()) ||
             (page == LauncherPage.SHELF && (shelfOrderDirty || renderedShelfSources != prefs.shelfSources ||
                 renderedHiddenBooks != prefs.hiddenBooks(weRead.snapshot.account))) ||
-            (page == LauncherPage.HOME && renderedHome != currentHomeReading())) {
-            apps = current
-            render(scrollY = body?.scrollY ?: 0)
+            (home != null && renderedHome != home)) {
+            render(scrollY = body?.scrollY ?: 0, home = home)
         }
     }
 
@@ -354,7 +360,7 @@ class InkActivity : Activity() {
         page = next
         render()
         observeWeRead()
-        refreshReadingData()
+        refreshPageData()
     }
 
     private fun observeWeRead() {
@@ -369,12 +375,14 @@ class InkActivity : Activity() {
         if (observe) weRead.observe(weReadChanged) else weRead.unobserve(weReadChanged)
     }
 
-    private fun refreshReadingData() {
+    private fun refreshPageData() {
         if (!resumed || isDestroyed) return
         when (page) {
+            LauncherPage.APPS -> return appList.value.refresh()
             LauncherPage.HOME -> homeReading.value.reloadLocal(canReadLocalBooks()) {
-                if (resumed && !isDestroyed && page == LauncherPage.HOME && renderedHome != currentHomeReading()) {
-                    render(scrollY = body?.scrollY ?: 0)
+                if (resumed && !isDestroyed && page == LauncherPage.HOME) {
+                    val home = currentHomeReading()
+                    if (renderedHome != home) render(scrollY = body?.scrollY ?: 0, home = home)
                 }
             }
             LauncherPage.SHELF -> {
@@ -398,7 +406,7 @@ class InkActivity : Activity() {
         }
     }
 
-    private fun render(scrollY: Int = 0, resetAppsScroll: Boolean = false) {
+    private fun render(scrollY: Int = 0, resetAppsScroll: Boolean = false, home: HomeReadingModel? = null) {
         rememberTileScroll()
         if (resetAppsScroll) appsScroll = TileScroll()
         val pages = visiblePages
@@ -429,14 +437,19 @@ class InkActivity : Activity() {
         var grid: ListView? = null
         homeReadingTarget = null
         when (page) {
-            LauncherPage.HOME -> fillHome(content, coverTargets, onlineCoverTargets)
+            LauncherPage.HOME -> fillHome(content, coverTargets, onlineCoverTargets, home ?: currentHomeReading())
             LauncherPage.APPS -> {
                 val pins = prefs.pinned()
                 renderedPins = pins
                 val pinnedKeys = pins.toSet()
-                val byKey = apps.associateBy { it.key }
-                val ordered = pins.mapNotNull(byKey::get) + apps.filterNot { it.key in pinnedKeys }
-                grid = content.showApps(ordered, pinnedKeys, tile = ::appTile)
+                val apps = appList.value.entries
+                if (apps == null) {
+                    content.notice(if (appList.value.unavailable) "暂时无法读取应用列表" else "正在读取应用列表…")
+                } else {
+                    val byKey = apps.associateBy { it.key }
+                    val ordered = pins.mapNotNull(byKey::get) + apps.filterNot { it.key in pinnedKeys }
+                    grid = content.showApps(ordered, pinnedKeys, tile = ::appTile)
+                }
             }
             LauncherPage.SHELF -> {
                 shelfOrderDirty = false
@@ -536,8 +549,8 @@ class InkActivity : Activity() {
 
     private fun fillHome(
         content: LinearLayout, localCovers: MutableList<ShelfCovers.Target>, onlineCovers: MutableList<WeReadCovers.Target>,
+        model: HomeReadingModel,
     ) {
-        val model = currentHomeReading()
         renderedHome = model
         content.showHome(
             model.featured,

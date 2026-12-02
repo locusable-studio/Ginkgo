@@ -128,10 +128,13 @@ internal class WeReadController private constructor(private val context: Context
         }
     }
 
-    fun sync() {
+    private val shelfCooldown = ShelfSyncCooldown()
+
+    fun sync(afterLogin: Boolean = false) {
         if (state != State.IDLE) return
         val before = snapshot
         val session = before.session ?: return
+        if (!afterLogin && !shelfCooldown.ready(SystemClock.elapsedRealtime())) return
         setState(State.SYNCING)
         runTask({
             var active = session
@@ -142,7 +145,7 @@ internal class WeReadController private constructor(private val context: Context
                     active = WeReadWeb.renew(active)
                     WeReadWeb.shelf(active, before.shelf)
                 }
-                WeReadSnapshot(before.account, renewed, shelf)
+                before.synced(renewed, shelf)
             } catch (_: WeReadWeb.Expired) {
                 WeReadSnapshot(before.account, null, before.shelf)
             } catch (failure: Exception) {
@@ -161,7 +164,9 @@ internal class WeReadController private constructor(private val context: Context
                 snapshot = update.first
                 if (update.second == null && snapshot.session != null) readingRejectedSession = null
             }
-            setState(State.IDLE, update?.second ?: if (result.isFailure) Notice.SYNC_FAILED else null)
+            val failed = result.isFailure || update?.second != null
+            shelfCooldown.completed(SystemClock.elapsedRealtime(), failed)
+            setState(State.IDLE, if (failed) Notice.SYNC_FAILED else null)
         }
     }
 
@@ -350,7 +355,7 @@ internal class WeReadController private constructor(private val context: Context
             snapshot = after
             setState(State.IDLE)
             // Successful authorization should still open the online shelf if local storage is temporarily unavailable.
-            sync()
+            sync(afterLogin = true)
         }
     }
 

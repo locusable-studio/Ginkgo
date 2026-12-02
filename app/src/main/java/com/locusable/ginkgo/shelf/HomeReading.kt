@@ -29,8 +29,8 @@ internal fun homeReadingModel(
 ): HomeReadingModel {
     val duokan = if (sources.local) local() else null
     val online = if (sources.weRead) weRead() else null
-    val featured = recentShelfBooks(duokan?.books.orEmpty(), online?.books.orEmpty(),
-        duokan?.opened.orEmpty(), online?.opened.orEmpty(), hidden, limit = 1).firstOrNull()
+    val featured = mostRecentShelfBook(duokan?.books.orEmpty(), online?.books.orEmpty(),
+        duokan?.opened.orEmpty(), online?.opened.orEmpty(), hidden)
     val counts = List(today.readingWindowDays()) { day ->
         (duokan?.dailyCounts?.getOrNull(day) ?: 0) + (online?.dailyCounts?.getOrNull(day) ?: 0)
     }
