@@ -41,7 +41,7 @@ jobs:
             echo 'The tag must match versionName.' >&2
             exit 1
           fi
-      - name: Build and lint the release variant
+      - name: Run unit tests and validate the release build
         env:
           SDK_PLATFORM: android-37.0
           BUILD_TOOLS: '36.0.0'
@@ -60,7 +60,7 @@ jobs:
             fi
             "$sdkmanager" --sdk_root="$ANDROID_HOME" --install "platforms;$SDK_PLATFORM" "build-tools;$BUILD_TOOLS"
           fi
-          ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
+          ./gradlew --no-daemon :app:test :app:assembleRelease :app:lintRelease
       - name: Sign and verify the release APK
         env:
           GINKGO_RELEASE_KEYSTORE: ${{ secrets.GINKGO_RELEASE_KEYSTORE }}

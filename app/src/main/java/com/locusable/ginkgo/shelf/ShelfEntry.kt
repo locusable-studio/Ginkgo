@@ -42,19 +42,33 @@ internal val ShelfEntry.displayTitle: String
 
 private fun WeReadEntry.Book.openedAt(opened: Map<String, Long>): Long = maxOf(readAtMillis, opened[id] ?: 0L)
 
+private fun shelfNameOrder() = compareBy<ShelfEntry, String>(Collator.getInstance()) { it.name }
+    .thenBy { it.name }.thenBy { it.id }
+
 internal fun <T : ShelfEntry> List<T>.orderedOnShelf(
-    sort: ShelfSort, local: Map<String, Long>, online: Map<String, Long>, hidden: HiddenBooks? = null,
+    sort: ShelfSort, local: Map<String, Long>, online: Map<String, Long>, positions: ShelfPositions? = null,
     directories: Map<String, Long> = emptyMap(),
 ): List<T> {
-    val byName = compareBy<T, String>(Collator.getInstance()) { it.name }
-        .thenBy { it.name }.thenBy { it.id }
+    val byName = shelfNameOrder()
     val ordered = if (sort == ShelfSort.NAME) sortedWith(byName) else map { it to it.openedAt(local, online, directories) }
         .sortedWith(compareByDescending<Pair<T, Long>> { it.second }.then { a, b ->
             byName.compare(a.first, b.first)
         }).map { it.first }
-    if (hidden == null || (hidden.local.isEmpty() && hidden.online.isEmpty())) return ordered
-    val (visible, hiddenEntries) = ordered.partition { it !in hidden }
-    return visible + hiddenEntries
+    if (positions == null || positions.isDefault) return ordered
+    return ordered.sortedBy { positions[it] }
+}
+
+internal enum class ShelfPosition { PINNED, NORMAL, SUNK }
+
+internal data class ShelfPositions(val hidden: HiddenBooks, val pinnedLocal: Set<String>, val pinnedOnline: Set<String>) {
+    val isDefault get() = hidden.local.isEmpty() && hidden.online.isEmpty() && pinnedLocal.isEmpty() && pinnedOnline.isEmpty()
+
+    operator fun get(entry: ShelfEntry): ShelfPosition = when {
+        entry.directory -> ShelfPosition.NORMAL
+        entry in hidden -> ShelfPosition.SUNK
+        entry.id in (if (entry is ShelfEntry.Local) pinnedLocal else pinnedOnline) -> ShelfPosition.PINNED
+        else -> ShelfPosition.NORMAL
+    }
 }
 
 internal data class HiddenBooks(val local: Set<String>, val online: Set<String>) {
@@ -70,3 +84,30 @@ internal fun recentShelfBooks(
 ): List<ShelfEntry> = (localBooks.map(ShelfEntry::Local) + onlineBooks.map(ShelfEntry::Online))
     .filter { !it.directory && it !in hidden && it.openedAt(local, online) > 0 }
     .orderedOnShelf(ShelfSort.LAST_OPENED, local, online).take(limit)
+
+/** Same first book as recentShelfBooks, without copying or sorting the entire shelf on Home. */
+internal fun mostRecentShelfBook(
+    localBooks: List<FolderItem>, onlineBooks: List<WeReadEntry.Book>,
+    local: Map<String, Long>, online: Map<String, Long>, hidden: HiddenBooks,
+): ShelfEntry? {
+    var newest: ShelfEntry? = null
+    var newestTime = 0L
+    val byName by lazy(LazyThreadSafetyMode.NONE) { shelfNameOrder() }
+    fun consider(book: ShelfEntry, time: Long) {
+        val previous = newest
+        if (previous == null || time > newestTime || (time == newestTime && byName.compare(book, previous) < 0)) {
+            newest = book
+            newestTime = time
+        }
+    }
+    for (book in localBooks) {
+        val id = book.location.id
+        val time = local[id] ?: continue
+        if (time > 0 && time >= newestTime && !book.isDirectory && id !in hidden.local) consider(ShelfEntry.Local(book), time)
+    }
+    for (book in onlineBooks) {
+        val time = book.openedAt(online)
+        if (time > 0 && time >= newestTime && book.id !in hidden.online) consider(ShelfEntry.Online(book), time)
+    }
+    return newest
+}

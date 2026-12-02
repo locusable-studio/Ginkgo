@@ -7,6 +7,8 @@ import android.net.Uri
 import com.locusable.ginkgo.shelf.DailyBookOpens
 import com.locusable.ginkgo.shelf.HiddenBooks
 import com.locusable.ginkgo.shelf.ShelfEntry
+import com.locusable.ginkgo.shelf.ShelfPosition
+import com.locusable.ginkgo.shelf.ShelfPositions
 import com.locusable.ginkgo.shelf.local.FolderLocation
 import java.time.LocalDate
 
@@ -60,10 +62,14 @@ internal class InkPreferences(context: Context) {
 
     fun dailyBookCounts(today: LocalDate): List<Int> = dailyOpens.counts(today)
 
-    fun recordBookOpen(location: FolderLocation, bookId: String) {
+    fun dailyBookTitles(date: LocalDate) = dailyOpens.titles(date)
+
+    fun openedBookPath(bookId: String): String? = folderOpens.getString("book-path:$bookId", null)
+
+    fun recordBookOpen(location: FolderLocation, bookId: String, title: String) {
         val now = System.currentTimeMillis()
-        val edit = folderOpens.edit().putLong(location.id, now)
-        dailyOpens.record(edit, bookId, now)
+        val edit = folderOpens.edit().putLong(location.id, now).putString("book-path:$bookId", location.id)
+        dailyOpens.record(edit, bookId, title, now)
         edit.apply()
     }
 
@@ -72,17 +78,27 @@ internal class InkPreferences(context: Context) {
         account?.let { prefs.getStringSet(onlineHiddenKey(it), null) }.orEmpty(),
     )
 
-    fun setBookHidden(entry: ShelfEntry, account: String?, hidden: Boolean) {
+    fun shelfPositions(account: String?) = ShelfPositions(
+        hiddenBooks(account), prefs.getStringSet("shelf_pinned_local", null).orEmpty(),
+        account?.let { prefs.getStringSet("shelf_pinned_weread:$it", null) }.orEmpty(),
+    )
+
+    fun setBookPosition(entry: ShelfEntry, account: String?, position: ShelfPosition) {
         if (entry.directory) return
-        val key = when (entry) {
-            is ShelfEntry.Local -> "home_hidden_local"
-            is ShelfEntry.Online -> onlineHiddenKey(account ?: return)
+        val (pinnedKey, hiddenKey) = when (entry) {
+            is ShelfEntry.Local -> "shelf_pinned_local" to "home_hidden_local"
+            is ShelfEntry.Online -> "shelf_pinned_weread:$account" to onlineHiddenKey(account ?: return)
         }
-        val before = prefs.getStringSet(key, null).orEmpty()
-        val after = if (hidden) before + entry.id else before - entry.id
-        prefs.edit().apply {
-            if (after.isEmpty()) remove(key) else putStringSet(key, after)
-        }.apply()
+        val editor = prefs.edit()
+        fun set(key: String, enabled: Boolean) {
+            val before = prefs.getStringSet(key, null).orEmpty()
+            if ((entry.id in before) == enabled) return
+            val after = if (enabled) before + entry.id else before - entry.id
+            if (after.isEmpty()) editor.remove(key) else editor.putStringSet(key, after)
+        }
+        set(pinnedKey, position == ShelfPosition.PINNED)
+        set(hiddenKey, position == ShelfPosition.SUNK)
+        editor.apply()
     }
 
     private fun onlineHiddenKey(account: String) = "home_hidden_weread:$account"

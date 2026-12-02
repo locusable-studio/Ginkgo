@@ -5,9 +5,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Typeface
-import android.text.TextUtils
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -19,13 +16,11 @@ import com.locusable.ginkgo.shelf.cover.ShelfCovers
 import com.locusable.ginkgo.shelf.weread.WeReadCovers
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.ui.ACTION_HEIGHT_DP
-import com.locusable.ginkgo.ui.CAPTION_TEXT_SP
-import com.locusable.ginkgo.ui.DIALOG_TITLE_SP
 import com.locusable.ginkgo.ui.INK
 import com.locusable.ginkgo.ui.InkGlyph
 import com.locusable.ginkgo.ui.LINE
+import com.locusable.ginkgo.ui.PaperDialogHeader
 import com.locusable.ginkgo.ui.PaperRow
-import com.locusable.ginkgo.ui.SOFT_INK
 import com.locusable.ginkgo.ui.TILE_COLUMN_GAP_DP
 import com.locusable.ginkgo.ui.TILE_ROW_GAP
 import com.locusable.ginkgo.ui.action
@@ -34,8 +29,6 @@ import com.locusable.ginkgo.ui.buttonRole
 import com.locusable.ginkgo.ui.column
 import com.locusable.ginkgo.ui.dp
 import com.locusable.ginkgo.ui.gap
-import com.locusable.ginkgo.ui.horizontal
-import com.locusable.ginkgo.ui.label
 import com.locusable.ginkgo.ui.notice
 import com.locusable.ginkgo.ui.paperDialog
 import com.locusable.ginkgo.ui.paperDialogPanel
@@ -43,7 +36,7 @@ import com.locusable.ginkgo.ui.paperTileList
 import com.locusable.ginkgo.ui.showTileRows
 
 private const val SHELF_COLUMNS = 4
-private const val FOLDER_COLUMNS = 3
+internal const val FOLDER_COLUMNS = 3
 private const val SHELF_COLUMN_GAP_DP = 14
 private const val SHELF_ROW_GAP_DP = 16
 
@@ -130,7 +123,7 @@ internal fun LinearLayout.showShelf(
     }
 }
 
-private fun shelfAnchorKey(entry: ShelfEntry): String = when {
+internal fun shelfAnchorKey(entry: ShelfEntry): String = when {
     entry is ShelfEntry.Local -> "local:${entry.id}"
     entry.directory -> "group:${entry.id}"
     else -> "weread:${entry.id}"
@@ -143,48 +136,40 @@ private fun LinearLayout.showPermissionAction(requestPermission: () -> Unit) {
     })
 }
 
-internal class ShelfFolderWindow(activity: Activity, shelfWidth: Int, goBack: () -> Unit) {
+internal class ShelfFolderWindow(activity: Activity, shelfWidth: Int, goBack: (() -> Unit)? = null) {
     val dialog = activity.paperDialog()
     val content = activity.column()
     private val panel = activity.paperDialogPanel(maxHeight = activity.dp(activity.resources.configuration.screenHeightDp * 3 / 4))
     private val width = panel.shelfFolderWidth(shelfWidth)
-    private val title = activity.label("", DIALOG_TITLE_SP, face = Typeface.DEFAULT_BOLD).apply {
-        setSingleLine(true)
-        ellipsize = TextUtils.TruncateAt.END
-    }
-    private val path = activity.label("", CAPTION_TEXT_SP, tone = SOFT_INK).apply {
-        setSingleLine(true)
-        ellipsize = TextUtils.TruncateAt.START
-    }
-    private val back = InkGlyph(activity, InkGlyph.Kind.CLOSE, sizeDp = 20).apply {
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-        buttonRole()
-        action(stroke = LINE, click = goBack)
+    private val header = PaperDialogHeader(activity, "", "关闭文件夹，返回书架", dialog::dismiss)
+    private val back = goBack?.let { navigate ->
+        InkGlyph(activity, InkGlyph.Kind.LEFT, sizeDp = 20).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = "返回上一级"
+            buttonRole()
+            action(stroke = LINE, click = navigate)
+            visibility = View.GONE
+        }
     }
     init {
-        panel.addView(activity.horizontal().apply {
-            gravity = Gravity.TOP
-            addView(back, LinearLayout.LayoutParams(activity.dp(ACTION_HEIGHT_DP), activity.dp(ACTION_HEIGHT_DP)).apply {
-                marginEnd = activity.dp(8)
+        header.title.setSingleLine(true)
+        back?.let {
+            header.addView(it, LinearLayout.LayoutParams(activity.dp(ACTION_HEIGHT_DP), activity.dp(ACTION_HEIGHT_DP)).apply {
+                marginStart = activity.dp(8)
             })
-            addView(activity.column().apply {
-                minimumHeight = activity.dp(ACTION_HEIGHT_DP)
-                gravity = Gravity.CENTER_VERTICAL
-                addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-                addView(path, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        panel.addView(header)
         panel.gap(10)
         panel.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         dialog.setContentView(panel)
     }
 
-    fun prepare(name: String, parentPath: String?) {
-        title.text = name
-        path.text = parentPath.orEmpty()
-        path.visibility = if (parentPath == null) View.GONE else View.VISIBLE
-        back.kind = if (parentPath == null) InkGlyph.Kind.CLOSE else InkGlyph.Kind.LEFT
-        back.contentDescription = if (parentPath == null) "关闭文件夹，返回书架" else "返回上一级"
+    fun prepare(name: String, parentPath: String?, closeLabel: String = "关闭文件夹，返回书架") {
+        header.title.text = name
+        header.subtitle.text = parentPath.orEmpty()
+        header.subtitle.visibility = if (parentPath == null) View.GONE else View.VISIBLE
+        header.close.contentDescription = closeLabel
+        back?.visibility = if (parentPath == null) View.GONE else View.VISIBLE
         content.removeAllViews()
     }
 

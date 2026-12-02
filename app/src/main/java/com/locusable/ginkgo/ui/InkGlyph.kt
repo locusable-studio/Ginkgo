@@ -13,7 +13,7 @@ internal class InkGlyph(
     private val sizeDp: Int = 22,
     tone: Int = INK,
 ) : View(context) {
-    enum class Kind { APP, HOME, FILE, BOOK, WALLPAPER, SETTINGS, REFRESH, PIN, EYE_OFF, ARROW, LEFT, RIGHT, CLOSE }
+    enum class Kind { APP, HOME, FILE, BOOK, WALLPAPER, SETTINGS, REFRESH, MOVE_TOP, MOVE_BOTTOM, ARROW, LEFT, RIGHT, CLOSE, SEARCH }
 
     var kind = kind
         set(value) {
@@ -84,22 +84,15 @@ internal class InkGlyph(
                 canvas.drawArc(4.5f, 4.5f, 19.5f, 19.5f, -38f, 306f, false, pen)
                 stroke(canvas, 12, 2, 16, 5, 12, 8)
             }
-            Kind.PIN -> {
-                stroke(canvas, 8, 5, 16, 5, 15, 10, 18, 14, 6, 14, 9, 10, 8, 5)
-                canvas.drawLine(12f, 14f, 12f, 20f, pen)
+            Kind.MOVE_TOP, Kind.MOVE_BOTTOM -> {
+                if (kind == Kind.MOVE_BOTTOM) canvas.scale(1f, -1f, 12f, 12f)
+                stroke(canvas, 5, 4, 19, 4)
+                stroke(canvas, 7, 13, 12, 8, 17, 13)
+                stroke(canvas, 12, 8, 12, 20)
             }
-            Kind.EYE_OFF -> {
-                path.rewind()
-                path.moveTo(7.4f, 7.4f)
-                path.cubicTo(4.6f, 9.2f, 3f, 12f, 3f, 12f)
-                path.cubicTo(3f, 12f, 6.5f, 18f, 12f, 18f)
-                path.cubicTo(13.8f, 18f, 15.3f, 17.4f, 16.6f, 16.6f)
-                path.moveTo(11f, 6.1f)
-                path.cubicTo(16.9f, 5.4f, 21f, 12f, 21f, 12f)
-                path.cubicTo(21f, 12f, 20.2f, 13.4f, 19.1f, 14.4f)
-                canvas.drawPath(path, pen)
-                canvas.drawArc(9.2f, 9.2f, 14.8f, 14.8f, 45f, 180f, false, pen)
-                canvas.drawLine(4f, 4f, 20f, 20f, pen)
+            Kind.SEARCH -> {
+                canvas.drawCircle(10f, 10f, 6f, pen)
+                canvas.drawLine(14.5f, 14.5f, 20f, 20f, pen)
             }
             Kind.LEFT -> stroke(canvas, 14, 7, 9, 12, 14, 17)
             Kind.RIGHT -> stroke(canvas, 10, 7, 15, 12, 10, 17)

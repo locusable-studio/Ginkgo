@@ -1,11 +1,19 @@
 package com.locusable.ginkgo.ui.page
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.widget.ListView
+import com.locusable.ginkgo.shelf.DayBook
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.os.Bundle
 import android.util.TypedValue
+import android.view.GestureDetector
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
@@ -19,6 +27,12 @@ import com.locusable.ginkgo.ui.SOFT_INK
 import com.locusable.ginkgo.ui.dp
 import com.locusable.ginkgo.ui.gap
 import com.locusable.ginkgo.ui.section
+import com.locusable.ginkgo.ui.addTileCells
+import com.locusable.ginkgo.ui.notice
+import com.locusable.ginkgo.ui.paperTileList
+import com.locusable.ginkgo.ui.showTileRows
+import java.text.Collator
+import java.time.LocalDate
 import kotlin.math.ceil
 
 private val readingTones = intArrayOf(LINE, 0xFF989898.toInt(), 0xFF626262.toInt(), INK)
@@ -39,14 +53,42 @@ private class ReadingScale(counts: List<Int>) {
     }
 }
 
-internal fun LinearLayout.showReadingCalendar(calendar: ReadingCalendar) {
+internal fun LinearLayout.showReadingCalendar(calendar: ReadingCalendar, showDay: (LocalDate) -> Unit) {
     gap(SECTION_GAP_DP)
-    section("阅读记录", "最近 $READING_CALENDAR_WEEKS 周")
-    addView(ReadingCalendarView(context, calendar), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    section("阅读记录", "最近 $READING_CALENDAR_WEEKS 周 · 点日期查看")
+    addView(ReadingCalendarView(context, calendar, showDay), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+}
+
+private fun LocalDate.dateLabel() = "${year}年${monthValue}月${dayOfMonth}日"
+
+internal fun Activity.dayBooksWindow(day: LocalDate, width: Int) = ShelfFolderWindow(this, width).apply {
+    prepare(day.dateLabel(), null, "关闭当天书目")
+    content.notice("正在读取当天书目…")
+    show()
+}
+
+internal fun ShelfFolderWindow.showDayBooks(
+    books: List<DayBook?>,
+    tile: (DayBook, ShelfRowCovers) -> View,
+): ListView? {
+    content.removeAllViews()
+    val known = books.filterNotNull().sortedWith(compareBy(Collator.getInstance()) { it.title })
+    val missing = books.size - known.size
+    if (books.isEmpty()) content.notice("当天没有打开过书。")
+    if (missing > 0) content.notice("有 ${missing} 本旧记录未保存书名。")
+    if (known.isEmpty()) return null
+    return content.context.paperTileList().apply {
+        showTileRows(known, FOLDER_COLUMNS) { row, entries ->
+            val covers = ShelfRowCovers()
+            row.addTileCells(entries, FOLDER_COLUMNS, fixedHeight = false) { tile(it, covers) }
+            row.tag = covers
+        }
+        content.addView(this, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
 }
 
 @SuppressLint("ViewConstructor")
-private class ReadingCalendarView(context: Context, private val calendar: ReadingCalendar) : View(context) {
+private class ReadingCalendarView(context: Context, private val calendar: ReadingCalendar, private val showDay: (LocalDate) -> Unit) : View(context) {
     private val scale = ReadingScale(calendar.counts)
     private val gap = context.dp(4)
     private val stroke = context.dp(1).toFloat()
@@ -68,11 +110,78 @@ private class ReadingCalendarView(context: Context, private val calendar: Readin
         if ((firstOrNull()?.first ?: READING_CALENDAR_WEEKS) >= 2) add(0, 0 to "${calendar.firstDay.monthValue}月")
     }
 
+    private var selected = calendar.counts.lastIndex
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = dayIndex(e) != null
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            selected = dayIndex(e) ?: return false
+            describeDay()
+            return performClick()
+        }
+    })
+
     init {
-        val activeDays = calendar.counts.count { it > 0 }
-        contentDescription = "最近 $READING_CALENDAR_WEEKS 周有 $activeDays 天打开过书，今天打开 ${calendar.counts.last()} 本"
+        isFocusable = true
+        isClickable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        describeDay()
     }
+
+    private fun describeDay() {
+        contentDescription = "${calendar.dayAt(selected).dateLabel()}，打开 ${calendar.counts[selected]} 本书"
+    }
+
+    private fun dayIndex(event: MotionEvent): Int? {
+        val size = cellSize(width)
+        val cellHeight = cellHeight(size)
+        val x = event.x - weekdayWidth
+        val y = event.y - monthHeight
+        if (x < 0 || y < 0 || event.x >= width || event.y >= height || cellHeight <= 0f) return null
+        val week = ((x + gap / 2f) / (size + gap)).toInt()
+        val weekday = ((y + gap / 2f) / (cellHeight + gap)).toInt()
+        return calendar.indexAt(week, weekday)
+    }
+
+    override fun onTouchEvent(event: MotionEvent) = gestures.onTouchEvent(event)
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        showDay(calendar.dayAt(selected))
+        return true
+    }
+
+    private fun moveDay(offset: Int): Boolean {
+        if (selected + offset !in calendar.counts.indices) return false
+        selected += offset
+        describeDay()
+        invalidate()
+        return true
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val moved = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> moveDay(-7)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> moveDay(7)
+            KeyEvent.KEYCODE_DPAD_UP -> selected % 7 > 0 && moveDay(-1)
+            KeyEvent.KEYCODE_DPAD_DOWN -> selected % 7 < 6 && moveDay(1)
+            else -> false
+        }
+        return moved || super.onKeyDown(keyCode, event)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (selected > 0) info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, "前一天"))
+        if (selected < calendar.counts.lastIndex) info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "后一天"))
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {
+        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> moveDay(-1)
+        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> moveDay(1)
+        else -> super.performAccessibilityAction(action, arguments)
+    }
+
+    private fun cellHeight(size: Float) = minOf(size, (height - monthHeight - 6 * gap) / 7f)
 
     private fun cellSize(width: Int) = ((width - weekdayWidth - gap * (READING_CALENDAR_WEEKS - 1)).toFloat() / READING_CALENDAR_WEEKS)
         .coerceAtLeast(1f)
@@ -86,7 +195,7 @@ private class ReadingCalendarView(context: Context, private val calendar: Readin
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val size = cellSize(width)
-        val cellHeight = minOf(size, (height - monthHeight - 6 * gap) / 7f)
+        val cellHeight = cellHeight(size)
         val columnStride = size + gap
         val rowStride = cellHeight + gap
         val gridEnd = weekdayWidth + READING_CALENDAR_WEEKS * columnStride - gap
@@ -106,6 +215,11 @@ private class ReadingCalendarView(context: Context, private val calendar: Readin
             paint.strokeWidth = stroke
             val inset = if (count == 0) stroke / 2 else 0f
             canvas.drawRoundRect(x + inset, y + inset, x + size - inset, y + cellHeight - inset, radius, radius, paint)
+            if (index == selected && hasFocus() && !isInTouchMode) {
+                paint.color = INK
+                paint.style = Paint.Style.STROKE
+                canvas.drawRect(x - stroke, y - stroke, x + size + stroke, y + cellHeight + stroke, paint)
+            }
         }
     }
 }

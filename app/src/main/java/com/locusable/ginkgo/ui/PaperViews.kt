@@ -174,7 +174,7 @@ internal fun ListView.tileScroll(): TileScroll? = getChildAt(0)?.let {
 
 internal fun ListView.restoreTileScroll(position: TileScroll) {
     val row = position.key?.let { (tag as? TileAnchorLookup)?.rowFor?.invoke(it) } ?: position.row
-    if (count > 0 && (row != 0 || position.offset != 0)) {
+    if (count > 0 && (position.key != null || row != 0 || position.offset != 0)) {
         setSelectionFromTop(row.coerceIn(0, count - 1), position.offset)
     }
 }

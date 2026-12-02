@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -16,12 +17,39 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
+internal class PaperDialogHeader(context: Context, heading: String, closeLabel: String, onClose: () -> Unit) : LinearLayout(context) {
+    val title = context.label(heading, DIALOG_TITLE_SP, face = Typeface.DEFAULT_BOLD).apply {
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    val subtitle = context.label("", CAPTION_TEXT_SP, tone = SOFT_INK).apply {
+        setSingleLine(true)
+        ellipsize = TextUtils.TruncateAt.START
+        visibility = View.GONE
+    }
+    val close = InkGlyph(context, InkGlyph.Kind.CLOSE, sizeDp = 20).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        contentDescription = closeLabel
+        buttonRole()
+        action(stroke = LINE, click = onClose)
+    }
+    init {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(close, LayoutParams(context.dp(ACTION_HEIGHT_DP), context.dp(ACTION_HEIGHT_DP)).apply { marginEnd = context.dp(8) })
+        addView(context.column().apply {
+            addView(title)
+            addView(subtitle)
+        }, LayoutParams(0, WRAP_CONTENT, 1f))
+    }
+}
+
 internal fun Activity.showPaperDialog(
     title: String,
     message: String,
-    primaryLabel: String,
+    primaryLabel: String? = null,
     extraContent: View? = null,
     scrollableDetails: String? = null,
+    closeLabel: String = "关闭弹框",
     onConfirm: (() -> Unit)? = null,
 ): Dialog {
     fun messageLabel(value: String) = TextView(this).apply {
@@ -32,43 +60,26 @@ internal fun Activity.showPaperDialog(
     }
 
     val dialog = paperDialog()
-    val maxHeight = if (scrollableDetails == null) 0 else dp(resources.configuration.screenHeightDp * 3 / 4)
-    val panel = paperDialogPanel(maxHeight)
-    panel.addView(TextView(this).apply {
-        text = title
-        textSize = DIALOG_TITLE_SP
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(INK)
-    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    panel.addView(messageLabel(message), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
-    if (!scrollableDetails.isNullOrBlank()) {
-        panel.addView(ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(messageLabel(scrollableDetails))
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f).apply { topMargin = dp(10) })
+    val panel = paperDialogPanel(dp(resources.configuration.screenHeightDp * 3 / 4))
+    panel.addView(PaperDialogHeader(this, title, closeLabel, dialog::dismiss))
+    val body = column().apply {
+        addView(messageLabel(message), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        if (!scrollableDetails.isNullOrBlank()) addView(messageLabel(scrollableDetails),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        if (extraContent != null) addView(extraContent,
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
     }
-
-    if (extraContent != null) {
-        panel.addView(extraContent, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+    panel.addView(paperDialogContent(body), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f).apply { topMargin = dp(10) })
+    if (primaryLabel != null && onConfirm != null) {
+        panel.addView(paperButton(primaryLabel, primary = true) {
+            dialog.dismiss()
+            onConfirm()
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            gravity = Gravity.END
+            topMargin = dp(20)
+        })
     }
-
-    val buttons = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.END
-        setBaselineAligned(false)
-    }
-    if (onConfirm != null) {
-        buttons.addView(paperButton("取消", primary = false) { dialog.dismiss() },
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
-    }
-    buttons.addView(paperButton(primaryLabel, primary = true) {
-        dialog.dismiss()
-        onConfirm?.invoke()
-    }, if (onConfirm == null) LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
-       else LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-    panel.addView(buttons, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
-    dialog.setContentView(if (scrollableDetails == null) paperDialogContent(panel) else panel)
+    dialog.setContentView(panel)
     presentPaperDialog(dialog)
     return dialog
 }
