@@ -35,11 +35,18 @@ internal class PaperDialogHeader(context: Context, heading: String, closeLabel: 
     }
     init {
         gravity = Gravity.CENTER_VERTICAL
-        addView(close, LayoutParams(context.dp(ACTION_HEIGHT_DP), context.dp(ACTION_HEIGHT_DP)).apply { marginEnd = context.dp(8) })
         addView(context.column().apply {
             addView(title)
             addView(subtitle)
         }, LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(close, actionParams())
+    }
+
+    fun addBackButton(back: View) = addView(back, indexOfChild(close), actionParams())
+
+    private fun actionParams() = LayoutParams(context.dp(ACTION_HEIGHT_DP), context.dp(ACTION_HEIGHT_DP)).apply {
+        gravity = Gravity.TOP
+        marginStart = context.dp(8)
     }
 }
 

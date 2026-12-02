@@ -15,7 +15,6 @@ import com.locusable.ginkgo.shelf.ShelfEntry
 import com.locusable.ginkgo.shelf.cover.ShelfCovers
 import com.locusable.ginkgo.shelf.weread.WeReadCovers
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
-import com.locusable.ginkgo.ui.ACTION_HEIGHT_DP
 import com.locusable.ginkgo.ui.INK
 import com.locusable.ginkgo.ui.InkGlyph
 import com.locusable.ginkgo.ui.LINE
@@ -153,11 +152,7 @@ internal class ShelfFolderWindow(activity: Activity, shelfWidth: Int, goBack: ((
     }
     init {
         header.title.setSingleLine(true)
-        back?.let {
-            header.addView(it, LinearLayout.LayoutParams(activity.dp(ACTION_HEIGHT_DP), activity.dp(ACTION_HEIGHT_DP)).apply {
-                marginStart = activity.dp(8)
-            })
-        }
+        back?.let(header::addBackButton)
         panel.addView(header)
         panel.gap(10)
         panel.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
