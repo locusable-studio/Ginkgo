@@ -15,27 +15,48 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
-/** The updater only runs in response to the Settings action. The system owns the final install prompt. */
 internal class UpdateFlow(private val activity: Activity) {
     private val client = ReleaseUpdateClient(activity.applicationContext)
     private val worker = Executors.newSingleThreadExecutor()
     private var job: Future<*>? = null
     private var dialog: Dialog? = null
+    private val checks = UpdateChecks.get(activity)
+    private var foreground = false
     var awaitingPermission: String? = null
 
-    private data class CheckedRelease(val release: ReleaseUpdate, val isNewer: Boolean, val cachedApk: File?)
+    private val manualResult: CheckCallback = { result ->
+        val progress = dialog
+        if (progress != null && !progress.isShowing) {
+            // The close tap can reach the window before its queued OnDismissListener runs.
+            checks.takeOffer(true)
+        } else if (progress != null) {
+            dialog = null
+            progress.dismiss()
+            when {
+                result.isFailure -> message("无法检查更新", "请检查网络连接后重试。")
+                result.getOrNull() == null -> message("暂时无法检查更新", "当前正式发布尚未提供应用内更新信息。")
+                result.getOrNull()?.newer == false -> message("已是最新版本", "当前没有可用的正式更新。")
+            }
+        }
+    }
+    private val available: () -> Unit = { showPendingOffer() }
 
-    fun check() = task("正在检查更新", "正在读取 GitHub 上的正式发布。", "无法检查更新", "请检查网络连接后重试。", work = {
-        client.latest()?.let { release ->
-            val isNewer = release.versionCode > client.installedCode()
-            CheckedRelease(release, isNewer, if (isNewer) client.verifiedCachedApk(release) else null)
+    fun check() {
+        dismissInteractive()
+        val progress = activity.showPaperDialog("正在检查更新", "正在读取 GitHub 上的正式发布。", closeLabel = "关闭并取消检查")
+        dialog = progress
+        progress.setOnDismissListener {
+            if (dialog === progress) {
+                dialog = null
+                checks.unsubscribe(manualResult, cancelled = true)
+            }
         }
-    }) { result ->
-        when {
-            result == null -> message("暂时无法检查更新", "当前正式发布尚未提供应用内更新信息。")
-            !result.isNewer -> message("已是最新版本", "当前没有可用的正式更新。")
-            else -> offer(result.release, result.cachedApk)
-        }
+        checks.check(manualResult)
+    }
+
+    fun showPendingOffer() {
+        val ready = foreground && activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed && dialog?.isShowing != true
+        checks.takeOffer(ready)?.let { offer(it.release, it.apk) }
     }
 
     private fun offer(release: ReleaseUpdate, cachedApk: File?) {
@@ -85,7 +106,13 @@ internal class UpdateFlow(private val activity: Activity) {
     }
 
     fun resume() {
-        val name = awaitingPermission ?: return
+        foreground = true
+        checks.onAvailable = available
+        val name = awaitingPermission
+        if (name == null) {
+            checks.check()
+            return
+        }
         awaitingPermission = null
         if (!activity.packageManager.canRequestPackageInstalls()) return
         val apk = UpdateApks.file(activity, name)
@@ -134,10 +161,10 @@ internal class UpdateFlow(private val activity: Activity) {
         work: (Dialog) -> T,
         onResult: (T) -> Unit,
     ) {
-        pause()
+        cancelInteractive()
         val progress = activity.showPaperDialog(title, text, extraContent = extraContent, closeLabel = "关闭并取消任务")
         dialog = progress
-        progress.setOnDismissListener { if (dialog === progress) pause() }
+        progress.setOnDismissListener { if (dialog === progress) cancelInteractive() }
         job = worker.submit {
             val result = try { Result.success(work(progress)) } catch (e: Exception) { Result.failure(e) }
             activity.runOnUiThread {
@@ -152,6 +179,17 @@ internal class UpdateFlow(private val activity: Activity) {
     }
 
     fun pause() {
+        foreground = false
+        if (checks.onAvailable === available) checks.onAvailable = null
+        dismissInteractive()
+    }
+
+    fun dismissInteractive() {
+        checks.unsubscribe(manualResult, cancelled = false)
+        cancelInteractive()
+    }
+
+    private fun cancelInteractive() {
         job?.cancel(true)
         job = null
         val previous = dialog

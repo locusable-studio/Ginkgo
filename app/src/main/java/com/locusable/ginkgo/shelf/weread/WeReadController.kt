@@ -286,7 +286,7 @@ internal class WeReadController private constructor(private val context: Context
         }) { result ->
             if (result.isSuccess) {
                 WeReadCovers.get(context).clear()
-                openHistory.clear()
+                openHistory.forget(snapshot.account)
                 snapshot = WeReadSnapshot()
                 profile = null
             }
@@ -350,7 +350,7 @@ internal class WeReadController private constructor(private val context: Context
         }) {
             if (snapshot.account != null && changedAccount) {
                 WeReadCovers.get(context).clear()
-                openHistory.clear()
+                openHistory.clearRecency()
             }
             snapshot = after
             setState(State.IDLE)

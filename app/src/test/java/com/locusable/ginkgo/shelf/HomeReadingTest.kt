@@ -4,6 +4,9 @@ import com.locusable.ginkgo.settings.ShelfSources
 import com.locusable.ginkgo.shelf.local.FolderItem
 import com.locusable.ginkgo.shelf.local.FolderLocation
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
+import com.locusable.ginkgo.shelf.weread.WeReadShelf
+import java.io.File
+import java.nio.file.Files
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -80,11 +83,58 @@ class HomeReadingTest {
         }
     }
 
-    @Test fun dayDetailsKeepRecordedNamesAndRecoverOnlyKnownLegacyTitles() {
-        val entry = ShelfEntry.Online(onlineBook)
-        val records = mapOf("online" to null, "removed" to "已下架的书", "unknown" to null)
-        assertEquals(listOf(DayBook("Online", entry), DayBook("已下架的书", null), null),
-            dayBooks(records, mapOf(onlineBook.id to entry)))
+    @Test fun onlineVisibilityChangesOnlyWithACompleteShelfAndCanRecover() {
+        val previous = CalendarBook(onlineBook.id, "旧书名", null)
+        val absent = previous.copy(visible = false)
+        assertEquals(listOf(absent), onlineCalendarChanges(listOf(previous), WeReadShelf(emptyList(), null)))
+        assertEquals(emptyList<CalendarBook>(), onlineCalendarChanges(listOf(previous, absent), null))
+        assertEquals(listOf(previous), onlineCalendarChanges(listOf(absent), WeReadShelf(listOf(onlineBook), null)))
+    }
+
+    @Test fun localReconciliationVerifiesIdentityAndRetainsLastStateOnReadFailures() {
+        val root = Files.createTempDirectory("calendar-books").toFile()
+        try {
+            val file = File(root, "书.epub").apply { writeText("old") }
+            val original = CalendarBook("old", "原书名", file.path)
+            fun changes(book: CalendarBook, readable: Boolean = true) = localCalendarChanges(listOf(book), setOf(file.path),
+                bookFile = { file.takeIf { readable && it.isFile } }, readId = { it.readText() })
+            assertTrue(changes(original).isEmpty())
+            assertTrue(changes(original, readable = false).isEmpty())
+            file.writeText("replacement")
+            val hidden = original.copy(visible = false)
+            assertEquals(listOf(hidden), changes(original))
+            assertTrue(changes(hidden, readable = false).isEmpty())
+            file.delete()
+            assertEquals(listOf(hidden), changes(original))
+            file.writeText("old")
+            assertEquals(listOf(original), changes(hidden))
+            assertEquals(listOf(original), changes(hidden.copy(path = null)))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun migrationReadsOnlyActualDaySetsAndRetainsMissingTitlesWithoutAssumingVisibility() {
+        val old = mapOf("read-day:25" to setOf("CB_x:y", "unknown"), "read-title:25:CB_x:y" to "原书名",
+            "book-path:CB_x:y" to "/Books/x.epub", "read-title:25:orphan" to "孤立标题", "/Books/other.epub" to 5L)
+        val rows = legacyCalendarOpens(old, local = true).toList()
+        assertEquals(listOf(LegacyOpen(CalendarBook("CB_x:y", "原书名", "/Books/x.epub", false), 25),
+            LegacyOpen(CalendarBook("unknown", null, null, false), 25)), rows)
+        assertNull(legacyCalendarOpens(old, local = false).first().book.path)
+    }
+
+    @Test fun unchangedFileReusesFingerprintButChangeAndDisappearanceInvalidateIt() {
+        val file = Files.createTempFile("calendar-id", ".epub").toFile()
+        try {
+            var reads = 0
+            val cache = LocalBookIds { reads++; it.readText() }
+            file.writeText("one")
+            assertEquals("one", cache.id(file))
+            assertEquals("one", cache.id(file))
+            file.writeText("different")
+            assertEquals("different", cache.id(file))
+            cache.forget(file.path)
+            assertEquals("different", cache.id(file))
+            assertEquals(3, reads)
+        } finally { file.delete() }
     }
 
     @Test fun calendarCellsMapToDatesButNotFutureDaysOrLabels() {
@@ -99,8 +149,10 @@ class HomeReadingTest {
 
     @Test fun matchingTitlesNeverBorrowAnotherBooksCover() {
         val entry = ShelfEntry.Local(localBook)
-        val records = mapOf("id-1" to "同名书", "id-2" to "同名书")
-        assertEquals(listOf(DayBook("同名书", entry), DayBook("同名书", null)), dayBooks(records, mapOf("id-1" to entry)))
+        val day = CalendarDay(listOf(BookOwner.local to CalendarBook("id-1", "同名书", null),
+            BookOwner.local to CalendarBook("id-2", "同名书", null), BookOwner.local to CalendarBook("id-3", null, null)), 4)
+        assertEquals(DayBooks(listOf(DayBook("同名书", entry), DayBook("同名书", null), null), 4),
+            day.details { _, book -> entry.takeIf { book.id == "id-1" } })
     }
 
     private fun counts(last: Int) = List(135) { if (it == 134) last else 0 }

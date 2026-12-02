@@ -202,7 +202,7 @@ class InkActivity : Activity() {
     }
     private var resumed = false
     private var observingWeRead = false
-    private val homeReading = lazy { HomeReading(prefs, weReadHistory, folderWorker) }
+    private val homeReading = lazy { HomeReading(prefs, weReadHistory) }
     private var homeReadingTarget: WeReadReadingTarget? = null
     private var renderedHome: HomeReadingModel? = null
     private var renderedPositions: ShelfPositions? = null
@@ -215,12 +215,14 @@ class InkActivity : Activity() {
         val current = weRead.snapshot
         val previous = observedSnapshot
         observedSnapshot = current
+        val shelfChanged = prefs.shelfSources.weRead && previous?.shelf !== current.shelf
         if (previous?.account != current.account) dayDialog?.dismiss()
         if (previous?.account != current.account && weReadGroup != null) dismissShelfFolder(refreshRoot = false)
         if (page == LauncherPage.HOME) {
             val accountChanged = previous?.account != current.account
             if (accountChanged) editDialog?.dismiss()
-            val home = if (accountChanged || previous?.shelf !== current.shelf) currentHomeReading() else null
+            if (accountChanged || shelfChanged) reloadHomeReading()
+            val home = if (accountChanged || shelfChanged) currentHomeReading() else null
             if (home != null && (accountChanged || renderedHome != home)) {
                 render(scrollY = body?.scrollY ?: 0, home = home)
             } else if (previous?.session?.cookies != current.session?.cookies) {
@@ -261,7 +263,7 @@ class InkActivity : Activity() {
         shelfScroll = TileScroll(savedInstanceState?.getInt("shelf_row") ?: 0, savedInstanceState?.getInt("shelf_offset") ?: 0,
             savedInstanceState?.getString("shelf_key"))
         if (page == LauncherPage.SHELF) shelfQuery = savedInstanceState?.getString("shelf_query").orEmpty()
-        if (page == LauncherPage.SETTINGS) savedInstanceState?.getString("update_apk")?.let {
+        savedInstanceState?.getString("update_apk")?.let {
             updateFlow.value.awaitingPermission = it
         }
     }
@@ -282,9 +284,14 @@ class InkActivity : Activity() {
         if (wallpaperExport.isInitialized()) wallpaperExport.value.resume()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && updateFlow.isInitialized()) updateFlow.value.showPendingOffer()
+    }
+
     override fun onPostResume() {
         super.onPostResume()
-        if (page == LauncherPage.SETTINGS && updateFlow.isInitialized()) updateFlow.value.resume()
+        updateFlow.value.resume()
     }
 
     override fun onDestroy() {
@@ -324,7 +331,7 @@ class InkActivity : Activity() {
         setIntent(intent)
         if (intent.hasCategory(Intent.CATEGORY_HOME)) {
             if (updateFlow.isInitialized()) {
-                updateFlow.value.pause()
+                updateFlow.value.dismissInteractive()
                 updateFlow.value.awaitingPermission = null
             }
             editDialog?.dismiss()
@@ -409,12 +416,7 @@ class InkActivity : Activity() {
         if (!resumed || isDestroyed) return
         when (page) {
             LauncherPage.APPS -> return appList.value.refresh()
-            LauncherPage.HOME -> homeReading.value.reloadLocal(canReadLocalBooks()) {
-                if (resumed && !isDestroyed && page == LauncherPage.HOME) {
-                    val home = currentHomeReading()
-                    if (renderedHome != home) render(scrollY = body?.scrollY ?: 0, home = home)
-                }
-            }
+            LauncherPage.HOME -> reloadHomeReading()
             LauncherPage.SHELF -> {
                 if (shelfQuery.isNotEmpty()) loadShelfMatches()
                 reloadFolder()
@@ -628,28 +630,30 @@ class InkActivity : Activity() {
         val snapshot = weRead.snapshot
         val sources = prefs.shelfSources
         val local = canReadLocalBooks()
-        val load = folderWorker.submit {
-            val books = homeReading.value.booksOnDay(day, snapshot, sources, local)
-            runOnUiThread {
-                if (!resumed || !dialog.isShowing || dayDialog !== dialog) return@runOnUiThread
-                if (snapshot.account != weRead.snapshot.account || sources != prefs.shelfSources) {
-                    dialog.dismiss()
-                    return@runOnUiThread
-                }
-                val list = window.showDayBooks(books) { book, targets ->
-                    coverTile(book.title, directory = false, online = book.entry is ShelfEntry.Online,
-                        position = ShelfPosition.NORMAL, rootShelf = false, progress = null, bind = { art ->
-                            book.entry?.let { bindBookCover(it, art, targets.local, targets.online) }
-                        }, open = null)
-                } ?: return@runOnUiThread
-                onVisibleRowsChanged(list) {
-                    if (dayDialog === dialog && dialog.isShowing) {
-                        val rows = (0 until list.childCount).mapNotNull { list.getChildAt(it).tag as? ShelfRowCovers }
-                        if (rows != dayRows) {
-                            dayRows = rows
-                            bindHomeLocalCovers()
-                            bindOnlineCovers()
-                        }
+        val load = homeReading.value.booksOnDay(day, snapshot, sources, local) { books ->
+            if (!resumed || !dialog.isShowing || dayDialog !== dialog) return@booksOnDay
+            if (snapshot.account != weRead.snapshot.account || sources != prefs.shelfSources) {
+                dialog.dismiss()
+                return@booksOnDay
+            }
+            if (books == null) {
+                window.content.removeAllViews()
+                window.content.notice("暂时无法读取当天书目。")
+                return@booksOnDay
+            }
+            val list = window.showDayBooks(books) { book, targets ->
+                coverTile(book.title, directory = false, online = book.entry is ShelfEntry.Online,
+                    position = ShelfPosition.NORMAL, rootShelf = false, progress = null, bind = { art ->
+                        book.entry?.let { bindBookCover(it, art, targets.local, targets.online) }
+                    }, open = null)
+            } ?: return@booksOnDay
+            onVisibleRowsChanged(list) {
+                if (dayDialog === dialog && dialog.isShowing) {
+                    val rows = (0 until list.childCount).mapNotNull { list.getChildAt(it).tag as? ShelfRowCovers }
+                    if (rows != dayRows) {
+                        dayRows = rows
+                        bindHomeLocalCovers()
+                        bindOnlineCovers()
                     }
                 }
             }
@@ -663,6 +667,15 @@ class InkActivity : Activity() {
                     bindHomeLocalCovers()
                     bindOnlineCovers()
                 }
+            }
+        }
+    }
+
+    private fun reloadHomeReading() {
+        homeReading.value.reload(weRead.snapshot, ::canReadLocalBooks) {
+            if (resumed && !isDestroyed && page == LauncherPage.HOME) {
+                val home = currentHomeReading()
+                if (renderedHome != home) render(scrollY = body?.scrollY ?: 0, home = home)
             }
         }
     }

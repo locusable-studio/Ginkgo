@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Standalone, dependency-free database smoke test, in addition to the ordinary test runner. -->
+    <instrumentation android:name="com.locusable.ginkgo.shelf.CalendarStoreSmoke"
+        android:targetPackage="com.locusable.ginkgo" />
+</manifest>
