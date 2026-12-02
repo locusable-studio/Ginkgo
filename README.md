@@ -1,6 +1,6 @@
 # Ginkgo
 
-[![Android 构建状态](https://github.com/locusable-studio/Ginkgo/actions/workflows/android-release.yml/badge.svg)](https://github.com/locusable-studio/Ginkgo/actions/workflows/android-release.yml)
+[![Android 构建状态](https://github.com/locusable-studio/Ginkgo/actions/workflows/android-main-release.yml/badge.svg)](https://github.com/locusable-studio/Ginkgo/actions/workflows/android-main-release.yml)
 ![应用版本](assets/badges/version.svg)
 ![Android 8.1](assets/badges/android.svg)
 
@@ -45,6 +45,12 @@ Ginkgo 是为初代小米多看电纸书（Android 8.1）设计的墨水屏桌�
 在[最新发布页](https://github.com/locusable-studio/Ginkgo/releases/latest)的 **Assets**（发布文件）中下载 APK 并安装。系统提示选择桌面时，选「Ginkgo」即可。
 
 安装后，可在「设置 → 工具 → 检查更新」中查看是否有新版本。
+
+## 维护者发布规则
+
+**禁止从功能分支发 Release。** 先通过 PR 合入 `main`，再到 GitHub Actions 的 **Android Build → Run workflow** 选择 `main`。不要在功能分支打发布标签，也不要手动创建 Release。非 `main` 的运行以及直接推送 `v*` 标签都会被新版工作流明确拒绝，不构建、不签名、不发布。
+
+版本号、徽章和该版本的中文日志必须先进入 `main`。工作流验证并签名 APK 后，才在此次构建的 `main` 提交上创建版本标签，发布 APK 与 `update.json`；已存在的标签不会被覆盖。
 
 ## 许可证
 
