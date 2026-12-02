@@ -122,7 +122,7 @@ internal class UpdateFlow(private val activity: Activity) {
     }
 
     private fun message(title: String, text: String) {
-        dialog = activity.showPaperDialog(title, text, "确定")
+        dialog = activity.showPaperDialog(title, text)
     }
 
     private fun <T> task(
@@ -135,7 +135,7 @@ internal class UpdateFlow(private val activity: Activity) {
         onResult: (T) -> Unit,
     ) {
         pause()
-        val progress = activity.showPaperDialog(title, text, "取消", extraContent = extraContent)
+        val progress = activity.showPaperDialog(title, text, extraContent = extraContent, closeLabel = "关闭并取消任务")
         dialog = progress
         progress.setOnDismissListener { if (dialog === progress) pause() }
         job = worker.submit {

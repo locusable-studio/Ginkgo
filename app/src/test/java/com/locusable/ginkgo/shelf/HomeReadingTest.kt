@@ -80,6 +80,29 @@ class HomeReadingTest {
         }
     }
 
+    @Test fun dayDetailsKeepRecordedNamesAndRecoverOnlyKnownLegacyTitles() {
+        val entry = ShelfEntry.Online(onlineBook)
+        val records = mapOf("online" to null, "removed" to "已下架的书", "unknown" to null)
+        assertEquals(listOf(DayBook("Online", entry), DayBook("已下架的书", null), null),
+            dayBooks(records, mapOf(onlineBook.id to entry)))
+    }
+
+    @Test fun calendarCellsMapToDatesButNotFutureDaysOrLabels() {
+        val calendar = ReadingCalendar(today, counts(0))
+        assertEquals(0, calendar.indexAt(0, 0))
+        assertEquals(7, calendar.indexAt(1, 0))
+        assertEquals(today, calendar.dayAt(calendar.indexAt(19, 1)!!))
+        assertNull(calendar.indexAt(19, 2))
+        assertNull(calendar.indexAt(0, 7))
+        assertNull(calendar.indexAt(-1, 0))
+    }
+
+    @Test fun matchingTitlesNeverBorrowAnotherBooksCover() {
+        val entry = ShelfEntry.Local(localBook)
+        val records = mapOf("id-1" to "同名书", "id-2" to "同名书")
+        assertEquals(listOf(DayBook("同名书", entry), DayBook("同名书", null)), dayBooks(records, mapOf("id-1" to entry)))
+    }
+
     private fun counts(last: Int) = List(135) { if (it == 134) last else 0 }
 
     private fun assertCalendarWindow(calendar: ReadingCalendar) {

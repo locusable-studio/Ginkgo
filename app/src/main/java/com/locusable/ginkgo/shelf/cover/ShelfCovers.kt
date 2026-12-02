@@ -9,6 +9,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import com.locusable.ginkgo.shelf.ShelfEntry
+import com.locusable.ginkgo.shelf.ShelfPositions
 import com.locusable.ginkgo.shelf.ShelfSort
 import com.locusable.ginkgo.shelf.cache.CoverDiskCache
 import com.locusable.ginkgo.shelf.local.CoverFormat
@@ -29,7 +31,7 @@ internal class ShelfCovers(private val context: Context) {
     sealed interface Target {
         data class File(val item: FolderItem, val display: (Bitmap) -> Unit) : Target
         data class Author(val item: FolderItem, val display: (String) -> Unit) : Target
-        data class Directory(val location: FolderLocation, val display: (List<Face>) -> Unit) : Target
+        data class Directory(val location: FolderLocation, val positions: ShelfPositions, val display: (List<Face>) -> Unit) : Target
     }
     data class Face(val name: String, val bitmap: Bitmap?)
     private data class Key(
@@ -102,8 +104,11 @@ internal class ShelfCovers(private val context: Context) {
             for ((directory, key, cached) in directories) {
                 if (Thread.currentThread().isInterrupted) return@submit
                 val children = FolderAccess.contents(directory.location) as? FolderContents.Items
-                val items = children?.entries.orEmpty().orderedBy(sort, opened).asSequence()
-                    .filterNot { it.isDirectory }.take(4).toList()
+                val ordered = children?.entries.orEmpty().orderedBy(sort, opened)
+                val positions = directory.positions
+                val positioned = if (positions.pinnedLocal.isEmpty() && positions.hidden.local.isEmpty()) ordered
+                    else ordered.sortedBy { positions[ShelfEntry.Local(it)] }
+                val items = positioned.asSequence().filterNot { it.isDirectory }.take(4).toList()
                 if (cached?.items == items) continue
                 val faces = ArrayList<Face>(items.size)
                 for (item in items) {

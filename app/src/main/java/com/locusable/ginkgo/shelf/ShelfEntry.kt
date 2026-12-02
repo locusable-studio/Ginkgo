@@ -46,7 +46,7 @@ private fun shelfNameOrder() = compareBy<ShelfEntry, String>(Collator.getInstanc
     .thenBy { it.name }.thenBy { it.id }
 
 internal fun <T : ShelfEntry> List<T>.orderedOnShelf(
-    sort: ShelfSort, local: Map<String, Long>, online: Map<String, Long>, hidden: HiddenBooks? = null,
+    sort: ShelfSort, local: Map<String, Long>, online: Map<String, Long>, positions: ShelfPositions? = null,
     directories: Map<String, Long> = emptyMap(),
 ): List<T> {
     val byName = shelfNameOrder()
@@ -54,9 +54,21 @@ internal fun <T : ShelfEntry> List<T>.orderedOnShelf(
         .sortedWith(compareByDescending<Pair<T, Long>> { it.second }.then { a, b ->
             byName.compare(a.first, b.first)
         }).map { it.first }
-    if (hidden == null || (hidden.local.isEmpty() && hidden.online.isEmpty())) return ordered
-    val (visible, hiddenEntries) = ordered.partition { it !in hidden }
-    return visible + hiddenEntries
+    if (positions == null || positions.isDefault) return ordered
+    return ordered.sortedBy { positions[it] }
+}
+
+internal enum class ShelfPosition { PINNED, NORMAL, SUNK }
+
+internal data class ShelfPositions(val hidden: HiddenBooks, val pinnedLocal: Set<String>, val pinnedOnline: Set<String>) {
+    val isDefault get() = hidden.local.isEmpty() && hidden.online.isEmpty() && pinnedLocal.isEmpty() && pinnedOnline.isEmpty()
+
+    operator fun get(entry: ShelfEntry): ShelfPosition = when {
+        entry.directory -> ShelfPosition.NORMAL
+        entry in hidden -> ShelfPosition.SUNK
+        entry.id in (if (entry is ShelfEntry.Local) pinnedLocal else pinnedOnline) -> ShelfPosition.PINNED
+        else -> ShelfPosition.NORMAL
+    }
 }
 
 internal data class HiddenBooks(val local: Set<String>, val online: Set<String>) {

@@ -5,6 +5,9 @@ import android.os.Looper
 import com.locusable.ginkgo.settings.InkPreferences
 import com.locusable.ginkgo.settings.ShelfSources
 import com.locusable.ginkgo.shelf.local.FolderAccess
+import com.locusable.ginkgo.shelf.local.FolderLocation
+import com.locusable.ginkgo.shelf.local.DuokanBookLink
+import java.io.File
 import com.locusable.ginkgo.shelf.local.FolderItem
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.shelf.weread.WeReadOpenHistory
@@ -19,6 +22,14 @@ internal data class HomeReadingSource<T>(
     val opened: Map<String, Long>,
     val dailyCounts: List<Int>?,
 )
+
+internal data class DayBook(val title: String, val entry: ShelfEntry?)
+
+internal fun dayBooks(records: Map<String, String?>, entries: Map<String, ShelfEntry>): List<DayBook?> =
+    records.map { (id, savedTitle) ->
+        val entry = entries[id]
+        (savedTitle ?: entry?.displayTitle)?.let { DayBook(it, entry) }
+    }
 
 internal fun homeReadingModel(
     today: LocalDate,
@@ -60,6 +71,33 @@ internal class HomeReading(
                     history.dailyBookCounts(account, today))
             },
         )
+    }
+
+    fun booksOnDay(date: LocalDate, snapshot: WeReadSnapshot, sources: ShelfSources, canReadLocal: Boolean): List<DayBook?> = buildList {
+        if (sources.local) {
+            val records = prefs.dailyBookTitles(date)
+            val entries = mutableMapOf<String, ShelfEntry>()
+            if (canReadLocal && records.isNotEmpty()) {
+                val paths = records.keys.mapNotNull(prefs::openedBookPath)
+                // Older releases kept the Duokan ID and last-opened paths, but not their association.
+                val legacy = paths.size < records.size
+                val candidates = if (legacy) paths + prefs.folderOpenTimes().keys else paths
+                for (path in candidates.distinct()) {
+                    if (Thread.currentThread().isInterrupted || entries.size == records.size) break
+                    val location = FolderLocation(path, File(path).name)
+                    val file = FolderAccess.book(location) ?: continue
+                    val id = DuokanBookLink.idFor(file) ?: continue
+                    if (id in records) entries[id] = ShelfEntry.Local(FolderItem(location, false, file.lastModified(), file.length()))
+                }
+            }
+            addAll(dayBooks(records, entries))
+        }
+        if (sources.weRead) {
+            val records = history.dailyBookTitles(snapshot.account, date)
+            val entries = snapshot.shelf?.books.orEmpty().asSequence().filter { it.id in records }
+                .associate { it.id to ShelfEntry.Online(it) }
+            addAll(dayBooks(records, entries))
+        }
     }
 
     fun reloadLocal(canReadLocal: Boolean, changed: () -> Unit) {

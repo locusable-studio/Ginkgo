@@ -6,13 +6,9 @@ import android.app.Dialog
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Point
-import android.graphics.Typeface
 import android.os.Build
 import android.os.SystemClock
-import android.view.Gravity
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.Toast
 import com.locusable.ginkgo.settings.InkPreferences
 import com.locusable.ginkgo.shelf.ShelfEntry
@@ -23,12 +19,8 @@ import com.locusable.ginkgo.shelf.weread.WeReadController
 import com.locusable.ginkgo.shelf.weread.WeReadCovers
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.shelf.weread.WeReadOpenHistory
-import com.locusable.ginkgo.ui.DIALOG_TITLE_SP
-import com.locusable.ginkgo.ui.SECTION_GAP_DP
+import com.locusable.ginkgo.ui.PaperDialogHeader
 import com.locusable.ginkgo.ui.dp
-import com.locusable.ginkgo.ui.gap
-import com.locusable.ginkgo.ui.label
-import com.locusable.ginkgo.ui.paperButton
 import com.locusable.ginkgo.ui.paperDialog
 import com.locusable.ginkgo.ui.paperDialogPanel
 import com.locusable.ginkgo.ui.presentPaperDialog
@@ -115,11 +107,7 @@ internal class WallpaperExport(
         val onlineCover = onlineCovers.wallpaperSource(snapshot.account, snapshot.session)
         val progress = activity.paperDialog()
         progress.setContentView(activity.paperDialogPanel().apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            addView(activity.label("正在生成壁纸…", DIALOG_TITLE_SP, face = Typeface.DEFAULT_BOLD).apply { gravity = Gravity.CENTER })
-            gap(SECTION_GAP_DP)
-            addView(activity.paperButton("取消", primary = false, click = ::cancel),
-                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(PaperDialogHeader(activity, "正在生成壁纸…", "取消生成壁纸", ::cancel))
         })
         dialog = progress
         progress.setOnDismissListener { if (dialog === progress) cancel() }
@@ -148,10 +136,10 @@ internal class WallpaperExport(
                 progress.dismiss()
                 result.fold(
                     onSuccess = { image ->
-                        if (image == null) activity.showPaperDialog("没有可用封面", "最近打开的书里没有可用封面。", "知道了")
+                        if (image == null) activity.showPaperDialog("没有可用封面", "最近打开的书里没有可用封面。")
                         else showPreview(image)
                     },
-                    onFailure = { activity.showPaperDialog("未能生成壁纸", "请稍后重试。", "知道了") },
+                    onFailure = { activity.showPaperDialog("未能生成壁纸", "请稍后重试。") },
                 )
             }
         }
@@ -185,7 +173,7 @@ internal class WallpaperExport(
             activity.runOnUiThread {
                 saving = false
                 if (failed && active) {
-                    activity.showPaperDialog("未能保存壁纸", "请检查存储空间后再试。", "知道了")
+                    activity.showPaperDialog("未能保存壁纸", "请检查存储空间后再试。")
                 }
             }
         }

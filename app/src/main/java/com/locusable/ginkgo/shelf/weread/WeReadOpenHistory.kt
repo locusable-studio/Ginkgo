@@ -19,11 +19,14 @@ internal class WeReadOpenHistory(context: Context) {
     fun dailyBookCounts(account: String?, today: LocalDate): List<Int>? =
         if (account != null && prefs.getString("account", null) == account) dailyOpens.counts(today) else null
 
-    fun record(account: String, bookId: String, requestedAt: Long) {
+    fun dailyBookTitles(account: String?, date: LocalDate): Map<String, String?> =
+        if (account != null && prefs.getString("account", null) == account) dailyOpens.titles(date) else emptyMap()
+
+    fun record(account: String, bookId: String, title: String, requestedAt: Long) {
         val edit = prefs.edit()
         val changedAccount = prefs.getString("account", null) != account
         if (changedAccount) edit.clear().putString("account", account)
-        dailyOpens.record(edit, bookId, requestedAt, reset = changedAccount)
+        dailyOpens.record(edit, bookId, title, requestedAt, reset = changedAccount)
         edit.putLong("book:$bookId", requestedAt).apply()
     }
 
