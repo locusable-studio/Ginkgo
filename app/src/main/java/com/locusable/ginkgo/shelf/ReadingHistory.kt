@@ -1,0 +1,150 @@
+package com.locusable.ginkgo.shelf
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
+import com.locusable.ginkgo.settings.ShelfSources
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.Executors
+
+internal data class BookOwner(val source: String, val account: String) {
+    companion object {
+        val local = BookOwner("local", "")
+        fun weRead(account: String) = BookOwner("weread", account)
+    }
+}
+
+internal data class CalendarBook(val id: String, val title: String?, val path: String?, val visible: Boolean = true)
+internal data class CalendarDay(val books: List<Pair<BookOwner, CalendarBook>>, val recordedCount: Int)
+internal data class LegacyOpen(val book: CalendarBook, val epochDay: Long)
+
+/** Only day sets are opens. Last-opened times and orphaned title keys are not opens. */
+internal fun legacyCalendarOpens(stored: Map<String, *>, local: Boolean): Sequence<LegacyOpen> = sequence {
+    for ((key, value) in stored) {
+        if (!key.startsWith("read-day:")) continue
+        val day = key.removePrefix("read-day:").toLongOrNull() ?: continue
+        for (id in (value as? Set<*>).orEmpty().filterIsInstance<String>()) {
+            val path = if (local) stored["book-path:$id"] as? String else null
+            yield(LegacyOpen(CalendarBook(id, stored["read-title:$day:$id"] as? String, path, visible = false), day))
+        }
+    }
+}.sortedBy { it.epochDay }
+
+internal class CalendarDatabase(
+    private val context: Context,
+    databaseName: String = "reading-calendar.db",
+) : SQLiteOpenHelper(context, databaseName, null, 1) {
+    override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE book (book_key INTEGER PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
+            book_id TEXT NOT NULL, title TEXT, path TEXT, visible INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(source,account,book_id))""")
+        db.execSQL("""CREATE TABLE daily_open (book_key INTEGER NOT NULL REFERENCES book(book_key) ON DELETE CASCADE,
+            day INTEGER NOT NULL, title TEXT, PRIMARY KEY(book_key,day))""")
+        db.execSQL("CREATE INDEX opens_by_day ON daily_open(day,book_key)")
+        val local = context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE).all
+        val online = context.getSharedPreferences("weread_open_times", Context.MODE_PRIVATE).all
+        // SQLiteOpenHelper wraps creation, migration and the version bump in a single transaction.
+        fun migrate(owner: BookOwner, stored: Map<String, *>) {
+            for ((book, day) in legacyCalendarOpens(stored, owner == BookOwner.local)) writeOpen(db, owner, book, day)
+        }
+        migrate(BookOwner.local, local)
+        (online["account"] as? String)?.takeIf { it.isNotEmpty() }?.let { migrate(BookOwner.weRead(it), online) }
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unsupported calendar version $oldVersion")
+
+    private fun writeOpen(db: SQLiteDatabase, owner: BookOwner, book: CalendarBook, day: Long) {
+        val (source, account) = owner
+        db.execSQL("INSERT OR IGNORE INTO book(source,account,book_id) VALUES (?,?,?)", arrayOf(source, account, book.id))
+        db.execSQL("UPDATE book SET title=COALESCE(?,title),path=COALESCE(?,path),visible=? WHERE source=? AND account=? AND book_id=?",
+            arrayOf<Any?>(book.title, book.path, if (book.visible) 1 else 0, source, account, book.id))
+        db.execSQL("INSERT OR REPLACE INTO daily_open(book_key,day,title) SELECT book_key,?,? FROM book WHERE source=? AND account=? AND book_id=?",
+            arrayOf<Any?>(day, book.title, source, account, book.id))
+    }
+
+    fun record(owner: BookOwner, book: CalendarBook, day: Long) = writableDatabase.transaction { writeOpen(this, owner, book, day) }
+
+    /** Include invisible identities: a book that returns to the shelf restores its old dates. */
+    fun books(owner: BookOwner, firstDay: Long): List<CalendarBook> = readableDatabase.rawQuery("""
+        SELECT book_id,title,path,visible FROM book b WHERE source=? AND account=? AND EXISTS
+        (SELECT 1 FROM daily_open d WHERE d.book_key=b.book_key AND day>=?)""", arrayOf(owner.source, owner.account, firstDay.toString())).use { rows ->
+        buildList { while (rows.moveToNext()) add(CalendarBook(rows.getString(0), rows.getString(1), rows.getString(2), rows.getInt(3) != 0)) }
+    }
+
+    fun updateBooks(owner: BookOwner, changed: List<CalendarBook>) {
+        if (changed.isEmpty()) return
+        writableDatabase.transaction {
+            for (book in changed) execSQL("UPDATE book SET visible=?,title=?,path=? WHERE source=? AND account=? AND book_id=?",
+                arrayOf<Any?>(if (book.visible) 1 else 0, book.title, book.path, owner.source, owner.account, book.id))
+        }
+    }
+
+    /** Only the user's explicit account cache reset erases opens; shelf reconciliation never does. */
+    fun forgetWeRead(account: String) {
+        val owner = BookOwner.weRead(account)
+        writableDatabase.delete("book", "source=? AND account=?", arrayOf(owner.source, owner.account))
+    }
+
+    fun counts(owner: BookOwner, today: LocalDate): List<Int> {
+        val first = today.readingWindowStart().toEpochDay()
+        val counts = MutableList(today.readingWindowDays()) { 0 }
+        readableDatabase.rawQuery("""SELECT day, COUNT(*) FROM daily_open JOIN book USING(book_key)
+            WHERE visible=1 AND source=? AND account=? AND day BETWEEN ? AND ? GROUP BY day""",
+            arrayOf(owner.source, owner.account, first.toString(), today.toEpochDay().toString())).use { rows ->
+            while (rows.moveToNext()) counts[(rows.getLong(0) - first).toInt()] = rows.getInt(1)
+        }
+        return counts
+    }
+
+    fun day(date: LocalDate, sources: ShelfSources, account: String?): CalendarDay {
+        val list = mutableListOf<Pair<BookOwner, CalendarBook>>()
+        var recorded = 0
+        fun read(owner: BookOwner) {
+            readableDatabase.rawQuery("""SELECT book_id,COALESCE(d.title,b.title),path,visible FROM daily_open d JOIN book b USING(book_key)
+                WHERE day=? AND source=? AND account=?""", arrayOf(date.toEpochDay().toString(), owner.source, owner.account)).use { rows ->
+                while (rows.moveToNext()) {
+                    recorded++
+                    if (rows.getInt(3) != 0) list += owner to CalendarBook(rows.getString(0), rows.getString(1), rows.getString(2))
+                }
+            }
+        }
+        if (sources.local) read(BookOwner.local)
+        if (sources.weRead && account != null) read(BookOwner.weRead(account))
+        return CalendarDay(list, recorded)
+    }
+}
+
+private inline fun SQLiteDatabase.transaction(block: SQLiteDatabase.() -> Unit) {
+    beginTransaction()
+    try { block(); setTransactionSuccessful() } finally { endTransaction() }
+}
+
+/** Both launcher tasks enqueue opens, shelf reconciliation and queries on the same FIFO worker. */
+internal class ReadingHistory private constructor(context: Context) {
+    private val db = CalendarDatabase(context)
+    private val worker = Executors.newSingleThreadExecutor()
+
+    fun submit(onFailure: () -> Unit = {}, task: (CalendarDatabase) -> Unit) = worker.submit {
+        try { task(db) } catch (failure: android.database.SQLException) {
+            Log.w("ReadingHistory", "Calendar storage unavailable", failure)
+            onFailure()
+        }
+    }
+
+    fun record(owner: BookOwner, id: String, title: String, path: String?, at: Long) {
+        val day = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+        submit { it.record(owner, CalendarBook(id, title, path), day) }
+    }
+
+    companion object {
+        @Volatile private var instance: ReadingHistory? = null
+        fun get(context: Context): ReadingHistory = instance ?: synchronized(this) {
+            instance ?: ReadingHistory(context.applicationContext).also { instance = it }
+        }
+    }
+}

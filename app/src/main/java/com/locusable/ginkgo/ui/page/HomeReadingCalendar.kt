@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.widget.ListView
 import com.locusable.ginkgo.shelf.DayBook
+import com.locusable.ginkgo.shelf.DayBooks
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -55,7 +56,7 @@ private class ReadingScale(counts: List<Int>) {
 
 internal fun LinearLayout.showReadingCalendar(calendar: ReadingCalendar, showDay: (LocalDate) -> Unit) {
     gap(SECTION_GAP_DP)
-    section("阅读记录", "最近 $READING_CALENDAR_WEEKS 周 · 点日期查看")
+    section("阅读记录", "最近 $READING_CALENDAR_WEEKS 周")
     addView(ReadingCalendarView(context, calendar, showDay), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 }
 
@@ -68,13 +69,15 @@ internal fun Activity.dayBooksWindow(day: LocalDate, width: Int) = ShelfFolderWi
 }
 
 internal fun ShelfFolderWindow.showDayBooks(
-    books: List<DayBook?>,
+    day: DayBooks,
     tile: (DayBook, ShelfRowCovers) -> View,
 ): ListView? {
     content.removeAllViews()
-    val known = books.filterNotNull().sortedWith(compareBy(Collator.getInstance()) { it.title })
-    val missing = books.size - known.size
-    if (books.isEmpty()) content.notice("当天没有打开过书。")
+    val known = day.books.filterNotNull().sortedWith(compareBy(Collator.getInstance()) { it.title })
+    val missing = day.books.size - known.size
+    if (day.books.isEmpty()) {
+        content.notice(if (day.recordedCount == 0) "当天没有打开过书。" else "当天有打开记录，但当前没有可显示的书。")
+    }
     if (missing > 0) content.notice("有 ${missing} 本旧记录未保存书名。")
     if (known.isEmpty()) return null
     return content.context.paperTileList().apply {

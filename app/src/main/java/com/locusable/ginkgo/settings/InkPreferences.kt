@@ -4,20 +4,32 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import com.locusable.ginkgo.shelf.DailyBookOpens
+import com.locusable.ginkgo.shelf.BookOwner
+import com.locusable.ginkgo.shelf.ReadingHistory
 import com.locusable.ginkgo.shelf.HiddenBooks
 import com.locusable.ginkgo.shelf.ShelfEntry
 import com.locusable.ginkgo.shelf.ShelfPosition
 import com.locusable.ginkgo.shelf.ShelfPositions
 import com.locusable.ginkgo.shelf.local.FolderLocation
-import java.time.LocalDate
 
 internal data class ShelfSources(val local: Boolean, val weRead: Boolean)
 
 internal class InkPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("ink", Context.MODE_PRIVATE)
-    private val folderOpens by lazy { context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE) }
-    private val dailyOpens by lazy { DailyBookOpens(folderOpens) }
+    private val folderOpens by lazy {
+        context.getSharedPreferences("folder_recency", Context.MODE_PRIVATE).also { recent ->
+            synchronized(recent) {
+                if (!recent.contains("initialized")) {
+                    val edit = recent.edit()
+                    context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE).all.forEach { (path, time) ->
+                        if (path.startsWith('/') && time is Long) edit.putLong(path, time)
+                    }
+                    edit.putBoolean("initialized", true).apply()
+                }
+            }
+        }
+    }
+    val calendar by lazy { ReadingHistory.get(context) }
 
     init {
         if (prefs.contains("recent_files") || prefs.contains("recent_expanded")) {
@@ -60,17 +72,10 @@ internal class InkPreferences(context: Context) {
         if (id.startsWith('/')) (time as? Long)?.let { id to it } else null
     }.toMap()
 
-    fun dailyBookCounts(today: LocalDate): List<Int> = dailyOpens.counts(today)
-
-    fun dailyBookTitles(date: LocalDate) = dailyOpens.titles(date)
-
-    fun openedBookPath(bookId: String): String? = folderOpens.getString("book-path:$bookId", null)
-
     fun recordBookOpen(location: FolderLocation, bookId: String, title: String) {
         val now = System.currentTimeMillis()
-        val edit = folderOpens.edit().putLong(location.id, now).putString("book-path:$bookId", location.id)
-        dailyOpens.record(edit, bookId, title, now)
-        edit.apply()
+        calendar.record(BookOwner.local, bookId, title, location.id, now)
+        folderOpens.edit().putLong(location.id, now).apply()
     }
 
     fun hiddenBooks(account: String?) = HiddenBooks(
