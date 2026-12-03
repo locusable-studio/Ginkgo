@@ -8,7 +8,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.CheckBox
-import android.widget.FrameLayout
+import com.locusable.ginkgo.shelf.weread.WeReadController
 import android.widget.ImageView
 import android.widget.LinearLayout
 import com.locusable.ginkgo.launcher.LauncherPage
@@ -30,6 +30,21 @@ import com.locusable.ginkgo.ui.tileRows
 
 private const val SETTINGS_SECTION_GAP_DP = 16
 
+internal data class AccountRow(val profile: WeReadWeb.Profile?, val title: String, val enabled: Boolean, val retrySync: Boolean)
+
+internal fun accountRow(state: WeReadController.State, notice: WeReadController.Notice?, signedIn: Boolean,
+    forgetting: Boolean, forgetFailed: Boolean, profile: WeReadWeb.Profile?): AccountRow {
+    val ready = state == WeReadController.State.IDLE
+    val title = when {
+        forgetting -> "正在清除本机账号数据…"
+        state == WeReadController.State.SYNCING -> "微信读书书架同步中…"
+        !ready -> "正在处理微信读书账号…"
+        forgetFailed -> if (signedIn) "退出失败，点此重试" else "清除失败，点此重试"
+        else -> profile?.name ?: "微信读书"
+    }
+    return AccountRow(profile, title, ready, ready && signedIn && notice == WeReadController.Notice.SYNC_FAILED)
+}
+
 internal class SettingsPage(
     private val context: Context,
     private val prefs: InkPreferences,
@@ -40,8 +55,12 @@ internal class SettingsPage(
     private val checkUpdate: () -> Unit,
 ) {
     private val weReadAccountTag = Any()
+    private val updateTag = Any()
 
-    fun render(content: LinearLayout, profile: WeReadWeb.Profile?) = with(content) {
+    fun updateHasFocus(root: View?) = root?.findViewWithTag<View>(updateTag)?.hasFocus() == true
+    fun focusUpdate(root: View) { root.findViewWithTag<View>(updateTag)?.requestFocus() }
+
+    fun render(content: LinearLayout, controller: WeReadController) = with(content) {
         section("显示页面", "")
         tileRows(listOf(
             toggle(LauncherPage.HOME.title, checked = true),
@@ -70,18 +89,21 @@ internal class SettingsPage(
 
         gap(SETTINGS_SECTION_GAP_DP)
         section("账号", "")
-        addView(FrameLayout(context).apply { tag = weReadAccountTag })
-        updateWeReadProfile(this, profile)
+        addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; tag = weReadAccountTag })
+        updateAccount(this, controller)
 
         gap(SETTINGS_SECTION_GAP_DP)
         section("工具", "")
-        actionRow("导出书架壁纸", InkGlyph.Kind.WALLPAPER, exportWallpaper)
-        actionRow("检查更新", InkGlyph.Kind.REFRESH, checkUpdate)
+        actionRow("导出书架壁纸", InkGlyph.Kind.WALLPAPER, open = exportWallpaper)
+        actionRow("检查更新", InkGlyph.Kind.REFRESH, tag = updateTag, open = checkUpdate)
     }
 
-    fun updateWeReadProfile(root: View, profile: WeReadWeb.Profile?) {
-        val slot = root.findViewWithTag<FrameLayout>(weReadAccountTag) ?: return
-        if (slot.getChildAt(0)?.let { it.tag === profile } == true) return
+    fun updateAccount(root: View, controller: WeReadController) {
+        val slot = root.findViewWithTag<LinearLayout>(weReadAccountTag) ?: return
+        val display = accountRow(controller.state, controller.notice, controller.snapshot.session != null,
+            controller.forgetting, controller.forgetFailed, controller.profile)
+        val (profile, title, ready) = display
+        if (slot.getChildAt(0)?.tag == display) return
         val focused = slot.hasFocus()
         val icon = profile?.avatar?.let { avatar ->
             ImageView(context).apply {
@@ -91,14 +113,17 @@ internal class SettingsPage(
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
         } ?: InkGlyph(context, InkGlyph.Kind.BOOK)
-        val row = PaperRow(context, profile?.name ?: "微信读书", icon, InkGlyph.Kind.RIGHT).apply {
-            tag = profile
-            profile?.name?.let { contentDescription = "微信读书，$it" }
-            buttonRole()
-            action(click = openWeReadAccount)
+        val row = PaperRow(context, title, icon, InkGlyph.Kind.RIGHT.takeIf { ready }).apply {
+            tag = display
+            contentDescription = if (title == profile?.name) "微信读书，$title" else title
+            if (ready) {
+                buttonRole()
+                action(click = openWeReadAccount)
+            } else isEnabled = false
         }
         slot.removeAllViews()
         slot.addView(row)
+        if (display.retrySync) slot.actionRow("同步失败，重新同步", InkGlyph.Kind.REFRESH) { controller.sync(force = true) }
         if (focused) row.requestFocus()
     }
 
@@ -130,8 +155,9 @@ internal class SettingsPage(
         }
     }
 
-    private fun LinearLayout.actionRow(name: String, icon: InkGlyph.Kind, open: () -> Unit) {
+    private fun LinearLayout.actionRow(name: String, icon: InkGlyph.Kind, tag: Any? = null, open: () -> Unit) {
         addView(PaperRow(context, name, InkGlyph(context, icon), InkGlyph.Kind.RIGHT).apply {
+            this.tag = tag
             buttonRole()
             action(click = open)
         })

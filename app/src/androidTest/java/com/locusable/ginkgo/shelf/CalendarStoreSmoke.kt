@@ -25,12 +25,45 @@ class CalendarStoreSmoke : Instrumentation() {
             override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences(prefix + name, mode)
         }
         val name = prefix + "reading-calendar.db"
-        val result = runCatching { verifyStore(isolated, name) }
+        val upgradeName = prefix + "v1.db"
+        val result = runCatching {
+            verifyStore(isolated, name)
+            verifyUpgrade(isolated, upgradeName)
+            com.locusable.ginkgo.ui.page.verifyShelfReturnState()
+        }
         targetContext.deleteDatabase(name)
-        for (name in listOf("folder_open_times", "weread_open_times")) targetContext.deleteSharedPreferences(prefix + name)
+        targetContext.deleteDatabase(upgradeName)
+        for (name in listOf("folder_open_times", "folder_recency", "weread_open_times")) targetContext.deleteSharedPreferences(prefix + name)
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "Calendar migration, reconciliation and recording passed.\n")
         })
+    }
+
+    private fun verifyUpgrade(context: Context, name: String) {
+        val date = LocalDate.of(2026, 12, 1)
+        val day = date.toEpochDay()
+        val at = date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() + 12345
+        val path = "/Books/a.txt"
+        check(context.getSharedPreferences("folder_recency", Context.MODE_PRIVATE).edit()
+            .putBoolean("initialized", true).putLong(path, at).putLong("/Books/unread.txt", at + 1).commit())
+        context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+            db.execSQL("""CREATE TABLE book(book_key INTEGER PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
+                book_id TEXT NOT NULL, title TEXT, path TEXT, visible INTEGER NOT NULL DEFAULT 0, UNIQUE(source,account,book_id))""")
+            db.execSQL("""CREATE TABLE daily_open(book_key INTEGER NOT NULL REFERENCES book(book_key) ON DELETE CASCADE,
+                day INTEGER NOT NULL, title TEXT, PRIMARY KEY(book_key,day))""")
+            db.execSQL("CREATE INDEX opens_by_day ON daily_open(day,book_key)")
+            db.execSQL("INSERT INTO book VALUES(1,'local','','original','A',?,1)", arrayOf(path))
+            db.execSQL("INSERT INTO daily_open VALUES(1,?,'A')", arrayOf(day))
+            db.version = 1
+        }
+        CalendarDatabase(context, name).use { db ->
+            val open = db.localOpens().single()
+            check(open.at == at && open.book.id == "original" && open.book.path == path)
+            db.updateBooks(BookOwner.local, listOf(open.book.copy(path = "/Books/sub/a.txt", size = 12)))
+            check(db.localOpens().single() == open.copy(book = open.book.copy(path = "/Books/sub/a.txt", size = 12)))
+            check(db.day(date, ShelfSources(true, false), null).books.single().second.path == "/Books/sub/a.txt")
+            check(db.counts(BookOwner.local, date).last() == 1)
+        }
     }
 
     private fun verifyStore(context: Context, databaseName: String) {
@@ -58,8 +91,8 @@ class CalendarStoreSmoke : Instrumentation() {
             check(db.day(today.minusDays(1), localOnly, null).books.single().second.title == "Yesterday")
             val cloud = db.books(a, past).single()
             db.updateBooks(a, listOf(cloud.copy(visible = true)))
-            db.record(b, CalendarBook("shared", "Account B", null), day)
-            db.record(b, CalendarBook("shared", "Account B", null), day) // same-day opens count once
+            db.record(b, CalendarBook("shared", "Account B", null), day, 1234L)
+            db.record(b, CalendarBook("shared", "Account B", null), day, 1234L) // same-day opens count once
             check(db.day(today, both, "A").books.map { it.second.title } == listOf("Today", "WeRead"))
             check(db.day(today, both, "B").books.map { it.second.title } == listOf("Today", "Account B"))
             db.updateBooks(local, listOf(original.copy(visible = false)))
@@ -70,7 +103,8 @@ class CalendarStoreSmoke : Instrumentation() {
         CalendarDatabase(context, databaseName).use { db ->
             check(db.counts(a, today).last() == 1 && db.counts(local, today).sum() == 0)
             val book = db.books(local, past).single { it.id == "shared" }
-            db.record(local, book.copy(visible = true), day)
+            db.record(local, book.copy(visible = true), day, 5678L)
+            check(db.localOpens().single { it.book.id == "shared" }.at == 5678L)
             check(db.counts(local, today).takeLast(2) == listOf(1, 1))
             check(db.day(today, localOnly, null).recordedCount == 2)
             db.forgetWeRead("A")

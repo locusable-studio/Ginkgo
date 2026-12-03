@@ -26,6 +26,10 @@ internal class WeReadController private constructor(private val context: Context
         private set
     var notice: Notice? = null
         private set
+    var forgetFailed = false
+        private set
+    var forgetting = false
+        private set
     var snapshot = WeReadSnapshot()
         private set
     var profile: WeReadWeb.Profile? = null
@@ -130,11 +134,11 @@ internal class WeReadController private constructor(private val context: Context
 
     private val shelfCooldown = ShelfSyncCooldown()
 
-    fun sync(afterLogin: Boolean = false) {
+    fun sync(force: Boolean = false) {
         if (state != State.IDLE) return
         val before = snapshot
         val session = before.session ?: return
-        if (!afterLogin && !shelfCooldown.ready(SystemClock.elapsedRealtime())) return
+        if (!force && !shelfCooldown.ready(SystemClock.elapsedRealtime())) return
         setState(State.SYNCING)
         runTask({
             var active = session
@@ -278,12 +282,16 @@ internal class WeReadController private constructor(private val context: Context
     fun forget() {
         if (state != State.IDLE) return
         invalidateProfileRequest()
+        forgetting = true
         setState(State.SAVING)
         runTask({
-            store.save(WeReadSnapshot())
             store.clearProfile()
             store.clearReadings()
+            store.save(WeReadSnapshot())
+            if (store.load().account != null) throw IOException()
         }) { result ->
+            forgetting = false
+            forgetFailed = result.isFailure
             if (result.isSuccess) {
                 WeReadCovers.get(context).clear()
                 openHistory.forget(snapshot.account)
@@ -352,10 +360,11 @@ internal class WeReadController private constructor(private val context: Context
                 WeReadCovers.get(context).clear()
                 openHistory.clearRecency()
             }
+            forgetFailed = false
             snapshot = after
             setState(State.IDLE)
             // Successful authorization should still open the online shelf if local storage is temporarily unavailable.
-            sync(afterLogin = true)
+            sync(force = true)
         }
     }
 

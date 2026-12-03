@@ -17,7 +17,7 @@ internal data class BookOwner(val source: String, val account: String) {
     }
 }
 
-internal data class CalendarBook(val id: String, val title: String?, val path: String?, val visible: Boolean = true)
+internal data class CalendarBook(val id: String, val title: String?, val path: String?, val visible: Boolean = true, val size: Long? = null)
 internal data class CalendarDay(val books: List<Pair<BookOwner, CalendarBook>>, val recordedCount: Int)
 internal data class LegacyOpen(val book: CalendarBook, val epochDay: Long)
 
@@ -33,10 +33,16 @@ internal fun legacyCalendarOpens(stored: Map<String, *>, local: Boolean): Sequen
     }
 }.sortedBy { it.epochDay }
 
+internal fun migratedLocalOpenTime(day: Long, pathTime: Long?, unique: Boolean, zone: ZoneId): Long {
+    if (unique && pathTime != null && Instant.ofEpochMilli(pathTime).atZone(zone).toLocalDate().toEpochDay() == day) return pathTime
+    return try { LocalDate.ofEpochDay(day).atStartOfDay(zone).toInstant().toEpochMilli() }
+    catch (_: java.time.DateTimeException) { 0L } catch (_: ArithmeticException) { 0L }
+}
+
 internal class CalendarDatabase(
     private val context: Context,
     databaseName: String = "reading-calendar.db",
-) : SQLiteOpenHelper(context, databaseName, null, 1) {
+) : SQLiteOpenHelper(context, databaseName, null, 2) {
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -54,9 +60,41 @@ internal class CalendarDatabase(
         }
         migrate(BookOwner.local, local)
         (online["account"] as? String)?.takeIf { it.isNotEmpty() }?.let { migrate(BookOwner.weRead(it), online) }
+        addLocalRecency(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unsupported calendar version $oldVersion")
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        check(oldVersion == 1 && newVersion == 2)
+        addLocalRecency(db)
+    }
+
+    private fun addLocalRecency(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE book ADD COLUMN last_local_open INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE book ADD COLUMN byte_size INTEGER")
+        val recent = context.getSharedPreferences("folder_recency", Context.MODE_PRIVATE)
+        val times = (if (recent.contains("initialized")) recent else context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE)).all
+        val zone = ZoneId.systemDefault()
+        val rows = db.rawQuery("""SELECT book_key,path,(SELECT MAX(day) FROM daily_open d WHERE d.book_key=b.book_key)
+            FROM book b WHERE source='local' AND account=''""", null).use { c ->
+            buildList { while (c.moveToNext()) if (!c.isNull(2)) add(Triple(c.getLong(0), c.getString(1), c.getLong(2))) }
+        }
+        val owners = rows.groupingBy { it.second to it.third }.eachCount()
+        for ((key, path, day) in rows) {
+            // A shared path cannot establish the order of two identities opened on the same day.
+            val at = migratedLocalOpenTime(day, times[path] as? Long, owners[path to day] == 1, zone)
+            db.execSQL("UPDATE book SET last_local_open=? WHERE book_key=?", arrayOf(at, key))
+        }
+    }
+
+    fun localOpens(): List<LocalOpen> = readableDatabase.rawQuery("""SELECT book_id,title,path,visible,last_local_open,byte_size
+        FROM book WHERE source='local' AND account=''""", null).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                val size = if (c.isNull(5)) null else c.getLong(5)
+                add(LocalOpen(CalendarBook(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) != 0, size), c.getLong(4)))
+            }
+        }
+    }
 
     private fun writeOpen(db: SQLiteDatabase, owner: BookOwner, book: CalendarBook, day: Long) {
         val (source, account) = owner
@@ -67,7 +105,11 @@ internal class CalendarDatabase(
             arrayOf<Any?>(day, book.title, source, account, book.id))
     }
 
-    fun record(owner: BookOwner, book: CalendarBook, day: Long) = writableDatabase.transaction { writeOpen(this, owner, book, day) }
+    fun record(owner: BookOwner, book: CalendarBook, day: Long, at: Long) = writableDatabase.transaction {
+        writeOpen(this, owner, book, day)
+        if (owner == BookOwner.local) execSQL("UPDATE book SET last_local_open=? WHERE source=? AND account=? AND book_id=?",
+            arrayOf<Any>(at, owner.source, owner.account, book.id))
+    }
 
     /** Include invisible identities: a book that returns to the shelf restores its old dates. */
     fun books(owner: BookOwner, firstDay: Long): List<CalendarBook> = readableDatabase.rawQuery("""
@@ -79,8 +121,8 @@ internal class CalendarDatabase(
     fun updateBooks(owner: BookOwner, changed: List<CalendarBook>) {
         if (changed.isEmpty()) return
         writableDatabase.transaction {
-            for (book in changed) execSQL("UPDATE book SET visible=?,title=?,path=? WHERE source=? AND account=? AND book_id=?",
-                arrayOf<Any?>(if (book.visible) 1 else 0, book.title, book.path, owner.source, owner.account, book.id))
+            for (book in changed) execSQL("UPDATE book SET visible=?,title=?,path=?,byte_size=COALESCE(?,byte_size) WHERE source=? AND account=? AND book_id=?",
+                arrayOf<Any?>(if (book.visible) 1 else 0, book.title, book.path, book.size, owner.source, owner.account, book.id))
         }
     }
 
@@ -138,7 +180,7 @@ internal class ReadingHistory private constructor(context: Context) {
 
     fun record(owner: BookOwner, id: String, title: String, path: String?, at: Long) {
         val day = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
-        submit { it.record(owner, CalendarBook(id, title, path), day) }
+        submit { it.record(owner, CalendarBook(id, title, path), day, at) }
     }
 
     companion object {

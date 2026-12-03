@@ -5,6 +5,11 @@ import java.io.File
 import java.io.IOException
 import java.text.Collator
 import java.util.Locale
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 
 internal data class FolderLocation(val id: String, val name: String)
 
@@ -15,6 +20,7 @@ internal data class FolderItem(
     val isDirectory: Boolean,
     val lastModified: Long,
     val size: Long,
+    val bookId: String? = null,
 ) {
     val extension = bookExtension(location.name)
     val coverFormat get() = if (isDirectory) null else when (extension) {
@@ -78,6 +84,40 @@ internal object FolderAccess {
         FolderContents.Unavailable
     }
 
+    fun visitBooks(visit: (File, Long) -> Boolean): Boolean = shelfRoot()?.let { visitBooks(it, visit) } ?: false
+
+    /** A false result means absence is unproven. Never follow symbolic links into other directories. */
+    internal fun visitBooks(root: File, visit: (File, Long) -> Boolean): Boolean {
+        var complete = true
+        val start = root.toPath()
+        return try {
+            if (Files.notExists(start)) return true
+            Files.walkFileTree(start, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes) = when {
+                    Thread.currentThread().isInterrupted -> FileVisitResult.TERMINATE
+                    dir != start && dir.fileName.toString().startsWith('.') -> FileVisitResult.SKIP_SUBTREE
+                    else -> FileVisitResult.CONTINUE
+                }
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (Thread.currentThread().isInterrupted) return FileVisitResult.TERMINATE
+                    val name = file.fileName.toString()
+                    if (attrs.isRegularFile && !name.startsWith('.') && bookExtension(name) in bookTypes && !visit(file.toFile(), attrs.size()))
+                        return FileVisitResult.TERMINATE
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+                    complete = false
+                    return FileVisitResult.CONTINUE
+                }
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    if (exc != null) complete = false
+                    return FileVisitResult.CONTINUE
+                }
+            })
+            complete && !Thread.currentThread().isInterrupted
+        } catch (_: IOException) { false } catch (_: SecurityException) { false }
+    }
+
     fun recentBooks(opened: Map<String, Long>, limit: Int): List<FolderItem> = opened.asSequence()
         .filter { (_, time) -> time > 0 }
         .sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
@@ -118,7 +158,8 @@ internal object FolderAccess {
 
     private fun shelfBook(path: String, root: File): File? = try {
         val file = File(path)
-        file.takeIf { it != root && it.isShelfPath(root) && it.isFile && it.canRead() && bookExtension(it.name) in bookTypes }
+        file.takeIf { it != root && it.isShelfPath(root) && root.toPath().relativize(it.toPath()).none { part -> part.toString().startsWith('.') } &&
+            it.isFile && it.canRead() && bookExtension(it.name) in bookTypes }
     } catch (_: IOException) {
         null
     } catch (_: SecurityException) {

@@ -22,7 +22,14 @@ internal class UpdateFlow(private val activity: Activity) {
     private var dialog: Dialog? = null
     private val checks = UpdateChecks.get(activity)
     private var foreground = false
-    var awaitingPermission: String? = null
+    private val installation = PendingInstall({ UpdateApks.file(activity, it) }, { activity.packageManager.canRequestPackageInstalls() })
+    private var permissionPrompt: Pair<Dialog, String>? = null
+
+    // InkActivity already saves/restores this slot. A closed prompt must not survive even
+    // if onPause or onSaveInstanceState arrives before a queued dismiss listener.
+    var awaitingPermission: String?
+        get() = installation.saved ?: permissionPrompt?.takeIf { it.first.isShowing }?.second
+        set(value) { installation.saved = value }
 
     private val manualResult: CheckCallback = { result ->
         val progress = dialog
@@ -55,7 +62,8 @@ internal class UpdateFlow(private val activity: Activity) {
     }
 
     fun showPendingOffer() {
-        val ready = foreground && activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed && dialog?.isShowing != true
+        val ready = foreground && activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed &&
+            installation.saved == null && dialog?.isShowing != true
         checks.takeOffer(ready)?.let { offer(it.release, it.apk) }
     }
 
@@ -87,20 +95,30 @@ internal class UpdateFlow(private val activity: Activity) {
     }
 
     private fun requestInstall(apk: File) {
-        if (!apk.isFile) {
-            message("无法安装更新", "下载的 APK 已不可用，请重新检查更新。")
-            return
-        }
-        if (activity.packageManager.canRequestPackageInstalls()) {
-            install(apk)
-            return
-        }
-        dialog = activity.showPaperDialog("允许安装更新", "请在系统设置中允许 Ginkgo 安装应用，返回后即可继续。", "前往设置") {
-            awaitingPermission = apk.name
-            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", activity.packageName, null))
-            if (launchError(intent) != null) {
-                awaitingPermission = null
-                install(apk, afterSettingsFailure = true)
+        handleInstall(installation.proceed(apk.name))
+    }
+
+    private fun handleInstall(step: InstallStep) {
+        when (step) {
+            InstallStep.Finished -> Unit
+            InstallStep.Missing -> message("无法安装更新", "下载的 APK 已不可用，请重新检查更新。")
+            is InstallStep.Install -> install(step.apk)
+            is InstallStep.Ask -> {
+                val text = if (step.retry) "尚未允许 Ginkgo 安装应用，更新未安装。可重新前往设置授权，或关闭以取消本次安装。"
+                    else "请在系统设置中允许 Ginkgo 安装应用，返回后即可继续。"
+                val prompt = activity.showPaperDialog("允许安装更新", text, if (step.retry) "重新前往设置" else "前往设置", closeLabel = "取消安装") {
+                    permissionPrompt = null
+                    handleInstall(installation.proceed(step.name, openSettings = true))
+                }
+                dialog = prompt
+                permissionPrompt = prompt to step.name
+            }
+            is InstallStep.Settings -> {
+                val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", activity.packageName, null))
+                if (launchError(intent) != null) {
+                    installation.saved = null
+                    install(step.apk, afterSettingsFailure = true)
+                }
             }
         }
     }
@@ -108,15 +126,8 @@ internal class UpdateFlow(private val activity: Activity) {
     fun resume() {
         foreground = true
         checks.onAvailable = available
-        val name = awaitingPermission
-        if (name == null) {
-            checks.check()
-            return
-        }
-        awaitingPermission = null
-        if (!activity.packageManager.canRequestPackageInstalls()) return
-        val apk = UpdateApks.file(activity, name)
-        if (apk == null) message("无法安装更新", "下载的 APK 已不可用，请重新检查更新。") else install(apk)
+        val step = installation.resume()
+        if (step != null) handleInstall(step) else checks.check()
     }
 
     private fun install(apk: File, afterSettingsFailure: Boolean = false) {
@@ -131,7 +142,9 @@ internal class UpdateFlow(private val activity: Activity) {
             intent.component = ComponentName(installer.packageName, installer.name)
             launchError(intent)
         }
-        if (error != null) {
+        if (error == null) {
+            installation.installerOpened()
+        } else {
             val hint = if (afterSettingsFailure) "请在系统设置中手动授权，或安装官方发布的 APK。" else ""
             message("无法安装更新", error + hint)
         }
@@ -181,6 +194,7 @@ internal class UpdateFlow(private val activity: Activity) {
     fun pause() {
         foreground = false
         if (checks.onAvailable === available) checks.onAvailable = null
+        installation.saved = awaitingPermission
         dismissInteractive()
     }
 
@@ -193,6 +207,7 @@ internal class UpdateFlow(private val activity: Activity) {
         job?.cancel(true)
         job = null
         val previous = dialog
+        permissionPrompt = null
         dialog = null
         previous?.dismiss()
     }
@@ -200,5 +215,35 @@ internal class UpdateFlow(private val activity: Activity) {
     fun close() {
         pause()
         worker.shutdownNow()
+    }
+}
+
+internal sealed interface InstallStep {
+    data class Install(val apk: File) : InstallStep
+    data class Ask(val name: String, val retry: Boolean) : InstallStep
+    data class Settings(val apk: File) : InstallStep
+    object Missing : InstallStep
+    object Finished : InstallStep
+}
+
+internal class PendingInstall(private val resolve: (String) -> File?, private val allowed: () -> Boolean) {
+    // Existing saved states contain a verified APK filename; this marker cannot be one.
+    private companion object { const val INSTALLER = "installer" }
+    var saved: String? = null
+
+    fun proceed(name: String, openSettings: Boolean = false, retry: Boolean = false): InstallStep {
+        val apk = resolve(name) ?: return InstallStep.Missing
+        if (allowed()) return InstallStep.Install(apk)
+        if (!openSettings) return InstallStep.Ask(name, retry)
+        saved = name
+        return InstallStep.Settings(apk)
+    }
+
+    fun installerOpened() { saved = INSTALLER }
+
+    fun resume(): InstallStep? {
+        val state = saved ?: return null
+        saved = null
+        return if (state == INSTALLER) InstallStep.Finished else proceed(state, retry = true)
     }
 }

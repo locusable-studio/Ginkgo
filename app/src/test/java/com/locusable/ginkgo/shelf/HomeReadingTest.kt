@@ -95,9 +95,12 @@ class HomeReadingTest {
         val root = Files.createTempDirectory("calendar-books").toFile()
         try {
             val file = File(root, "书.epub").apply { writeText("old") }
-            val original = CalendarBook("old", "原书名", file.path)
-            fun changes(book: CalendarBook, readable: Boolean = true) = localCalendarChanges(listOf(book), setOf(file.path),
-                bookFile = { file.takeIf { readable && it.isFile } }, readId = { it.readText() })
+            val original = CalendarBook("old", "原书名", file.path, size = file.length())
+            fun changes(book: CalendarBook, readable: Boolean = true) = resolveLocalReading(listOf(LocalOpen(book, 1L)), emptySet(),
+                bookFile = { file.takeIf { readable && it.isFile } }, readId = { it.readText() }) { visit ->
+                if (readable && file.isFile) visit(file, file.length())
+                readable
+            }.changes
             assertTrue(changes(original).isEmpty())
             assertTrue(changes(original, readable = false).isEmpty())
             file.writeText("replacement")
@@ -131,8 +134,11 @@ class HomeReadingTest {
             assertEquals("one", cache.id(file))
             file.writeText("different")
             assertEquals("different", cache.id(file))
-            cache.forget(file.path)
-            assertEquals("different", cache.id(file))
+            val modified = Files.getLastModifiedTime(file.toPath())
+            Files.delete(file.toPath())
+            file.writeText("same-size")
+            Files.setLastModifiedTime(file.toPath(), modified)
+            assertEquals("same-size", cache.id(file))
             assertEquals(3, reads)
         } finally { file.delete() }
     }

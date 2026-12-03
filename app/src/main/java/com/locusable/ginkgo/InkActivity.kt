@@ -57,6 +57,7 @@ import com.locusable.ginkgo.shelf.local.FolderItem
 import com.locusable.ginkgo.shelf.local.FolderLocation
 import com.locusable.ginkgo.shelf.canKeepShelfDraft
 import com.locusable.ginkgo.shelf.matchingLocalBooks
+import com.locusable.ginkgo.shelf.matchesDayRequest
 import com.locusable.ginkgo.shelf.orderedOnShelf
 import com.locusable.ginkgo.shelf.weread.WeReadBookLink
 import com.locusable.ginkgo.shelf.weread.WeReadController
@@ -94,6 +95,9 @@ import com.locusable.ginkgo.ui.page.APP_COLUMNS
 import com.locusable.ginkgo.ui.page.SettingsPage
 import com.locusable.ginkgo.ui.page.ShelfFolderWindow
 import com.locusable.ginkgo.ui.page.ShelfPageModel
+import com.locusable.ginkgo.ui.page.ShelfReturnFolder
+import com.locusable.ginkgo.ui.page.savedScroll
+import com.locusable.ginkgo.ui.page.toSavedScroll
 import com.locusable.ginkgo.ui.page.ShelfProgress
 import com.locusable.ginkgo.ui.page.ShelfRowCovers
 import com.locusable.ginkgo.ui.page.WeReadReadingTarget
@@ -169,6 +173,9 @@ class InkActivity : Activity() {
     private var renderedPage = LauncherPage.HOME
     private var appsScroll = TileScroll()
     private var shelfScroll = TileScroll()
+    private var restoredFolder: ShelfReturnFolder? = null
+    private var restoringShelfScroll = false
+    private var localSearchReady = false
     private var filteredScroll = TileScroll()
     private var shelfQuery = ""
     private var renderedShelfQuery = ""
@@ -208,6 +215,7 @@ class InkActivity : Activity() {
     private var renderedPositions: ShelfPositions? = null
     private var renderedShelfSources: ShelfSources? = null
     private var dayDialog: Dialog? = null
+    private var refreshDayDialog: (() -> Unit)? = null
     private var dayRows = emptyList<ShelfRowCovers>()
     private var homeLocalCovers = emptyList<ShelfCovers.Target>()
     private var renderedOnlineCovers = emptyList<WeReadCovers.Target>()
@@ -230,7 +238,8 @@ class InkActivity : Activity() {
             }
         } else if (page == LauncherPage.SHELF) {
             if (prefs.shelfSources.weRead) {
-                if (previous?.account != current.account || previous?.shelf !== current.shelf) {
+                if (previous?.account != current.account || previous?.shelf !== current.shelf ||
+                    (restoringShelfScroll && weRead.state != WeReadController.State.LOADING)) {
                     render()
                 } else if (previous?.session?.cookies != current.session?.cookies) {
                     bindOnlineCovers()
@@ -240,7 +249,7 @@ class InkActivity : Activity() {
             render(scrollY = body?.scrollY ?: 0)
         }
         if (page == LauncherPage.SETTINGS) {
-            body?.let { settingsPage.updateWeReadProfile(it, weRead.profile) }
+            body?.let { settingsPage.updateAccount(it, weRead) }
             if (current.session != null && previous?.session?.account != current.session.account) weRead.loadProfile()
         }
         loginDialog?.render()
@@ -249,6 +258,7 @@ class InkActivity : Activity() {
     private var shelfOrderDirty = false
     private val mosaicRevisions = mutableMapOf<String, Int>()
     private var editDialog: Dialog? = null
+    private var restoreUpdateFocus = false
     private var body: View? = null
     private data class ShelfViewport(val list: ListView, val opened: Map<String, Long>)
     private var shelfViewport: ShelfViewport? = null
@@ -262,7 +272,13 @@ class InkActivity : Activity() {
         appsScroll = TileScroll(savedInstanceState?.getInt("apps_row") ?: 0, savedInstanceState?.getInt("apps_offset") ?: 0)
         shelfScroll = TileScroll(savedInstanceState?.getInt("shelf_row") ?: 0, savedInstanceState?.getInt("shelf_offset") ?: 0,
             savedInstanceState?.getString("shelf_key"))
-        if (page == LauncherPage.SHELF) shelfQuery = savedInstanceState?.getString("shelf_query").orEmpty()
+        if (page == LauncherPage.SHELF && savedInstanceState != null) {
+            shelfQuery = savedInstanceState.getString("shelf_query").orEmpty()
+            filteredScroll = savedInstanceState.getBundle("filtered_scroll").savedScroll()
+            restoredFolder = savedInstanceState.getBundle("open_folder")?.let(ShelfReturnFolder::fromBundle)
+            restoringShelfScroll = true
+        }
+        restoreUpdateFocus = page == LauncherPage.SETTINGS && savedInstanceState?.getBoolean("update_focus") == true
         savedInstanceState?.getString("update_apk")?.let {
             updateFlow.value.awaitingPermission = it
         }
@@ -350,6 +366,17 @@ class InkActivity : Activity() {
         outState.putInt("shelf_offset", shelfScroll.offset)
         outState.putString("shelf_key", shelfScroll.key)
         outState.putString("shelf_query", shelfQuery)
+        if (page == LauncherPage.SHELF) {
+            outState.putBundle("filtered_scroll", filteredScroll.toSavedScroll())
+            val paths = folderTrail.map { it.id }
+            val open = restoredFolder ?: if (folderDialog?.dialog?.isShowing == true) {
+                rememberFolderScroll()
+                ShelfReturnFolder(paths, weReadGroup, weRead.snapshot.account,
+                    folderScroll.filterKeys { it in paths || it == weReadGroup })
+            } else null
+            open?.let { outState.putBundle("open_folder", it.toBundle()) }
+        }
+        if (page == LauncherPage.SETTINGS) outState.putBoolean("update_focus", settingsPage.updateHasFocus(body))
         if (updateFlow.isInitialized()) outState.putString("update_apk", updateFlow.value.awaitingPermission)
     }
 
@@ -389,6 +416,7 @@ class InkActivity : Activity() {
         }
         if (next != LauncherPage.HOME) dayDialog?.dismiss()
         if (next != LauncherPage.SHELF) {
+            restoringShelfScroll = false
             cancelShelfSearch()
             shelfQuery = ""
             localMatches = emptyList()
@@ -420,7 +448,7 @@ class InkActivity : Activity() {
             LauncherPage.SHELF -> {
                 if (shelfQuery.isNotEmpty()) loadShelfMatches()
                 reloadFolder()
-                if (folderDialog != null) reloadOpenFolder()
+                if (folderDialog != null) reloadOpenFolder() else restoreShelfFolder()
             }
             else -> return
         }
@@ -434,7 +462,8 @@ class InkActivity : Activity() {
         val position = (body as? ListView)?.tileScroll() ?: return
         when (renderedPage) {
             LauncherPage.APPS -> appsScroll = position
-            LauncherPage.SHELF -> if (renderedShelfQuery.isEmpty()) shelfScroll = position
+            LauncherPage.SHELF -> if (restoringShelfScroll) return
+                else if (renderedShelfQuery.isEmpty()) shelfScroll = position
                 else if (renderedShelfQuery == shelfQuery) filteredScroll = position
             else -> Unit
         }
@@ -503,7 +532,10 @@ class InkActivity : Activity() {
                 grid = fillShelf(content, sort, opened, onlineOpened)
             }
             LauncherPage.ABOUT -> content.showAbout(installedVersion)
-            LauncherPage.SETTINGS -> settingsPage.render(content, weRead.profile)
+            LauncherPage.SETTINGS -> {
+                restoreUpdateFocus = restoreUpdateFocus || (renderedPage == page && settingsPage.updateHasFocus(body))
+                settingsPage.render(content, weRead)
+            }
         }
         shelfViewport = if (page == LauncherPage.SHELF) grid?.let { watchShelfRows(it, opened) } else null
         val view = if (page == LauncherPage.HOME) content else if (grid == null) ScrollView(this).apply {
@@ -525,6 +557,12 @@ class InkActivity : Activity() {
             setContentView(root)
         }
         if (page == LauncherPage.SHELF) {
+            if (restoringShelfScroll) {
+                val sources = prefs.shelfSources
+                val localReady = !sources.local || !canReadLocalBooks() ||
+                    (if (shelfQuery.isEmpty()) folderContents != FolderContents.Loading else localSearchReady)
+                if (localReady && (!sources.weRead || weRead.state != WeReadController.State.LOADING)) restoringShelfScroll = false
+            }
             refreshVisibleShelfCovers()
         } else {
             visibleShelfCovers = null
@@ -533,6 +571,10 @@ class InkActivity : Activity() {
             renderedOnlineCovers = onlineCoverTargets
             bindOnlineCovers()
             showWeReadReading(listOfNotNull(homeReadingTarget))
+        }
+        if (page == LauncherPage.SETTINGS && restoreUpdateFocus) {
+            restoreUpdateFocus = false
+            if (!view.isInTouchMode) settingsPage.focusUpdate(view)
         }
         if (view is ScrollView && scrollY > 0) {
             view.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -627,40 +669,62 @@ class InkActivity : Activity() {
         val window = dayBooksWindow(day, width)
         val dialog = window.dialog
         dayDialog = dialog
-        val snapshot = weRead.snapshot
+        val account = weRead.snapshot.account
         val sources = prefs.shelfSources
-        val local = canReadLocalBooks()
-        val load = homeReading.value.booksOnDay(day, snapshot, sources, local) { books ->
-            if (!resumed || !dialog.isShowing || dayDialog !== dialog) return@booksOnDay
-            if (snapshot.account != weRead.snapshot.account || sources != prefs.shelfSources) {
+        var generation = 0
+        var load: java.util.concurrent.Future<*>? = null
+        var displayed: com.locusable.ginkgo.shelf.DayBooks? = null
+        var listOnScreen: ListView? = null
+        fun refreshDay() {
+            if (!resumed || !dialog.isShowing || dayDialog !== dialog) return
+            val snapshot = weRead.snapshot
+            if (snapshot.account != account || sources != prefs.shelfSources) {
                 dialog.dismiss()
-                return@booksOnDay
+                return
             }
-            if (books == null) {
-                window.content.removeAllViews()
-                window.content.notice("暂时无法读取当天书目。")
-                return@booksOnDay
-            }
-            val list = window.showDayBooks(books) { book, targets ->
-                coverTile(book.title, directory = false, online = book.entry is ShelfEntry.Online,
-                    position = ShelfPosition.NORMAL, rootShelf = false, progress = null, bind = { art ->
-                        book.entry?.let { bindBookCover(it, art, targets.local, targets.online) }
-                    }, open = null)
-            } ?: return@booksOnDay
-            onVisibleRowsChanged(list) {
-                if (dayDialog === dialog && dialog.isShowing) {
-                    val rows = (0 until list.childCount).mapNotNull { list.getChildAt(it).tag as? ShelfRowCovers }
-                    if (rows != dayRows) {
-                        dayRows = rows
-                        bindHomeLocalCovers()
-                        bindOnlineCovers()
+            val request = ++generation
+            load?.cancel(true)
+            load = homeReading.value.booksOnDay(day, snapshot, sources, canReadLocalBooks()) { books ->
+                if (request != generation || !resumed || !dialog.isShowing || dayDialog !== dialog ||
+                    !snapshot.matchesDayRequest(weRead.snapshot, sources, prefs.shelfSources)) return@booksOnDay
+                if (books != null && books == displayed) return@booksOnDay
+                val position = listOnScreen?.tileScroll()
+                listOnScreen = null
+                displayed = books
+                dayRows = emptyList()
+                bindHomeLocalCovers()
+                bindOnlineCovers()
+                if (books == null) {
+                    window.content.removeAllViews()
+                    window.content.notice("暂时无法读取当天书目。")
+                    return@booksOnDay
+                }
+                val list = window.showDayBooks(books) { book, targets ->
+                    coverTile(book.title, directory = false, online = book.entry is ShelfEntry.Online,
+                        position = ShelfPosition.NORMAL, rootShelf = false, progress = null, bind = { art ->
+                            book.entry?.let { bindBookCover(it, art, targets.local, targets.online) }
+                        }, open = null)
+                } ?: return@booksOnDay
+                listOnScreen = list
+                position?.let(list::restoreTileScroll)
+                onVisibleRowsChanged(list) {
+                    if (dayDialog === dialog && dialog.isShowing && listOnScreen === list) {
+                        val rows = (0 until list.childCount).mapNotNull { list.getChildAt(it).tag as? ShelfRowCovers }
+                        if (rows != dayRows) {
+                            dayRows = rows
+                            bindHomeLocalCovers()
+                            bindOnlineCovers()
+                        }
                     }
                 }
             }
         }
+        refreshDayDialog = ::refreshDay
+        refreshDay()
         dialog.setOnDismissListener {
-            load.cancel(true)
+            load?.cancel(true)
             if (dayDialog === dialog) {
+                refreshDayDialog = null
                 dayDialog = null
                 dayRows = emptyList()
                 if (resumed && !isDestroyed && page == LauncherPage.HOME) {
@@ -676,6 +740,7 @@ class InkActivity : Activity() {
             if (resumed && !isDestroyed && page == LauncherPage.HOME) {
                 val home = currentHomeReading()
                 if (renderedHome != home) render(scrollY = body?.scrollY ?: 0, home = home)
+                refreshDayDialog?.invoke()
             }
         }
     }
@@ -721,6 +786,10 @@ class InkActivity : Activity() {
     private fun filterShelf(term: String) {
         if (shelfQuery == term) return
         shelfQuery = term
+        restoringShelfScroll = false
+        if (restoredFolder != null) cancelFolderRead()
+        restoredFolder = null
+        localSearchReady = false
         filteredScroll = TileScroll()
         localMatches = emptyList()
         loadShelfMatches()
@@ -743,6 +812,7 @@ class InkActivity : Activity() {
             runOnUiThread {
                 if (request != searchGeneration || !resumed || page != LauncherPage.SHELF) return@runOnUiThread
                 searchTask = null
+                localSearchReady = true
                 localMatches = matches
                 render()
             }
@@ -796,6 +866,7 @@ class InkActivity : Activity() {
     }
 
     private fun openShelfGroup(group: String) {
+        restoredFolder = null
         pendingBook = null
         cancelFolderRead()
         folderTrail = emptyList()
@@ -841,6 +912,11 @@ class InkActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || pendingBook !== item) return@runOnUiThread
                 pendingBook = null
+                if (item.bookId != null && bookId != item.bookId) {
+                    toast("这本书已移动或更换")
+                    reloadHomeReading()
+                    return@runOnUiThread
+                }
                 if (bookId == null) {
                     toast("无法读取这本书")
                     return@runOnUiThread
@@ -1063,7 +1139,31 @@ class InkActivity : Activity() {
         }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
+    private fun restoreShelfFolder() {
+        val saved = restoredFolder ?: return
+        if (!resumed || page != LauncherPage.SHELF || selectingFolder) return
+        if (saved.paths.isNotEmpty() && prefs.shelfSources.local && canReadLocalBooks()) {
+            loadOpenFolder(saved.paths.map { FolderLocation(it, File(it).name) }, selecting = true)
+        } else if (saved.group != null && prefs.shelfSources.weRead) {
+            weRead.whenLoaded {
+                if (restoredFolder !== saved || !resumed || page != LauncherPage.SHELF) return@whenLoaded
+                restoredFolder = null
+                saved.groupIn(weRead.snapshot)?.let { group ->
+                    folderScroll.putAll(saved.scroll)
+                    openShelfGroup(group)
+                }
+            }
+        } else restoredFolder = null
+    }
+
+    private fun rememberFolderScroll() {
+        renderedFolderId?.let { id -> folderViewport?.list?.tileScroll()?.let { folderScroll[id] = it } }
+    }
+
+    private fun shelfContentWidth() = body?.width?.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - dp(2 * PAGE_INSET_DP))
+
     private fun navigateFolder(trail: List<FolderLocation>) {
+        restoredFolder = null
         pendingBook = null
         loadOpenFolder(trail, selecting = true)
     }
@@ -1082,7 +1182,7 @@ class InkActivity : Activity() {
             dismissShelfFolder()
             return
         }
-        renderedFolderId?.let { id -> folderViewport?.list?.tileScroll()?.let { folderScroll[id] = it } }
+        rememberFolderScroll()
         val id = group?.id ?: requireNotNull(folder).id
         val sort = ShelfSort.LAST_OPENED
         val opened = prefs.folderOpenTimes()
@@ -1099,7 +1199,7 @@ class InkActivity : Activity() {
             else -> "这个文件夹没有书籍"
         } else null
         val parentPath = if (folderTrail.size > 1) folderTrail.dropLast(1).joinToString(" / ") { it.name } else null
-        val window = folderDialog ?: ShelfFolderWindow(this, shelfWidth ?: checkNotNull(body).width, ::backFromShelfFolder).also { created ->
+        val window = folderDialog ?: ShelfFolderWindow(this, shelfWidth ?: shelfContentWidth(), ::backFromShelfFolder).also { created ->
             folderDialog = created
             created.dialog.setOnDismissListener { if (folderDialog === created) dismissShelfFolder() }
             created.dialog.setOnKeyListener { _, key, event ->
@@ -1124,6 +1224,7 @@ class InkActivity : Activity() {
     }
 
     private fun dismissShelfFolder(refreshRoot: Boolean = true) {
+        restoredFolder = null
         val dialog = folderDialog?.dialog
         folderDialog = null
         weReadGroup = null
@@ -1171,7 +1272,7 @@ class InkActivity : Activity() {
         val location = trail.lastOrNull() ?: return
         val window = folderDialog
         if (!selecting && (selectingFolder || window == null)) return
-        val shelfWidth = if (window == null) checkNotNull(body).width else null
+        val shelfWidth = if (window == null) shelfContentWidth() else null
         val request = ++openFolderRequest
         selectingFolder = selecting
         readFolder(location) { contents, _ ->
@@ -1180,6 +1281,11 @@ class InkActivity : Activity() {
             if (!resumed || page != LauncherPage.SHELF || folderDialog !== window ||
                 window?.dialog?.isShowing == false || !prefs.shelfSources.local) return@readFolder
             if (folderTrail == trail && openFolderContents == contents) return@readFolder
+            restoredFolder?.let { saved ->
+                restoredFolder = null
+                if (contents !is FolderContents.Items) return@readFolder
+                folderScroll.putAll(saved.scroll)
+            }
             weReadGroup = null
             folderTrail = trail
             openFolderContents = contents
@@ -1232,16 +1338,21 @@ class InkActivity : Activity() {
     private fun manageWeReadAccount() {
         weRead.whenLoaded {
             if (!resumed || page != LauncherPage.SETTINGS || isDestroyed || loginDialog != null) return@whenLoaded
-            if (weRead.snapshot.session != null) confirmWeReadForget(signedIn = true)
+            if (weRead.snapshot.session != null || weRead.forgetFailed) confirmWeReadForget(signedIn = weRead.snapshot.session != null)
             else if (weRead.state == WeReadController.State.IDLE) showWeReadLoginDialog()
         }
     }
 
     private fun confirmWeReadForget(signedIn: Boolean) {
         if (weRead.state != WeReadController.State.IDLE) return
+        val account = weRead.snapshot.account
         showPaperDialog(if (signedIn) "退出微信读书？" else "清除微信读书缓存？",
             "仅清除 Ginkgo 中的登录、书架缓存和打开记录，不影响微信读书。",
-            if (signedIn) "退出登录" else "清除缓存") { weRead.forget() }
+            if (signedIn) "退出登录" else "清除缓存") {
+            if (account != weRead.snapshot.account) toast("账号已变更，请重新确认")
+            else if (weRead.state != WeReadController.State.IDLE) toast("账号正在处理中，请稍后重试")
+            else weRead.forget()
+        }
     }
 
     private fun showWeReadLoginDialog() {
