@@ -12,7 +12,7 @@ import java.security.MessageDigest
 internal object DuokanBookLink {
     private const val PACKAGE = "com.duokan.einkreader"
     private const val CHUNK = 20 * 1024
-    private const val MAX_NATIVE_SIZE = 0xffffffffL
+    val supportedSizes = 1L..0xffffffffL
     private const val NATIVE_DIGITS = "0123456789bcdefg"
 
     fun intent(id: String): Intent = Intent(Intent.ACTION_VIEW, Uri.Builder()
@@ -24,7 +24,7 @@ internal object DuokanBookLink {
         val modified = file.lastModified()
         RandomAccessFile(file, "r").use { input ->
             val size = input.length()
-            if (size !in 1..MAX_NATIVE_SIZE) return@use null
+            if (size !in supportedSizes) return@use null
 
             val sha1 = MessageDigest.getInstance("SHA-1")
             val bytes = ByteArray(minOf(size, (3 * CHUNK).toLong()).toInt())

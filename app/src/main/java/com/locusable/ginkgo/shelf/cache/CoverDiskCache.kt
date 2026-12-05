@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 
 /** Best-effort private thumbnail cache, shared by shelf and wallpaper workers. */
@@ -53,13 +55,14 @@ internal class CoverDiskCache(context: Context, name: String = "shelf-covers-v1"
     }
 
     @Synchronized
-    fun clear() {
-        try {
-            directory.deleteRecursively()
-        } catch (_: SecurityException) {
-            // This is a best-effort cleanup of regenerable thumbnails.
-        }
+    fun clear(): Boolean {
         bytes = null
+        return try {
+            directory.deleteRecursively()
+            Files.notExists(directory.toPath(), NOFOLLOW_LINKS)
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     private fun coverFile(key: String): File {

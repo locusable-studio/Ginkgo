@@ -5,6 +5,13 @@ import java.io.File
 import java.io.IOException
 import java.text.Collator
 import java.util.Locale
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 
 internal data class FolderLocation(val id: String, val name: String)
 
@@ -15,6 +22,7 @@ internal data class FolderItem(
     val isDirectory: Boolean,
     val lastModified: Long,
     val size: Long,
+    val bookId: String? = null,
 ) {
     val extension = bookExtension(location.name)
     val coverFormat get() = if (isDirectory) null else when (extension) {
@@ -78,25 +86,60 @@ internal object FolderAccess {
         FolderContents.Unavailable
     }
 
-    fun recentBooks(opened: Map<String, Long>, limit: Int): List<FolderItem> = opened.asSequence()
-        .filter { (_, time) -> time > 0 }
-        .sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
-        .mapNotNull { (path) ->
-            val name = File(path).name
-            if (name.startsWith('.') || bookExtension(name) !in bookTypes) return@mapNotNull null
-            val location = FolderLocation(path, name)
-            val file = book(location) ?: return@mapNotNull null
-            FolderItem(location, false, file.lastModified(), file.length())
-        }.take(limit).toList()
+    fun visitBooks(visit: (File, Long) -> Boolean, directories: MutableMap<Path, FileTime>): Boolean =
+        shelfRoot()?.let { visitBooks(it, visit, directories) } ?: false
+
+    fun directoriesUnchanged(directories: Map<Path, FileTime>): Boolean = directories.isNotEmpty() && directories.all { (dir, modified) ->
+        try {
+            val attrs = Files.readAttributes(dir, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            attrs.isDirectory && attrs.lastModifiedTime() == modified
+        } catch (_: IOException) { false } catch (_: SecurityException) { false }
+    }
+
+    /** A false result means absence is unproven. Never follow symbolic links into other directories. */
+    internal fun visitBooks(root: File, visit: (File, Long) -> Boolean, directories: MutableMap<Path, FileTime>? = null): Boolean {
+        var complete = true
+        val start = root.toPath()
+        return try {
+            if (Files.notExists(start)) return true
+            Files.walkFileTree(start, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes) = when {
+                    Thread.currentThread().isInterrupted -> FileVisitResult.TERMINATE
+                    dir != start && dir.fileName.toString().startsWith('.') -> FileVisitResult.SKIP_SUBTREE
+                    else -> {
+                        directories?.put(dir, attrs.lastModifiedTime())
+                        FileVisitResult.CONTINUE
+                    }
+                }
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (Thread.currentThread().isInterrupted) return FileVisitResult.TERMINATE
+                    val name = file.fileName.toString()
+                    if (attrs.isRegularFile && !name.startsWith('.') && bookExtension(name) in bookTypes && !visit(file.toFile(), attrs.size()))
+                        return FileVisitResult.TERMINATE
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+                    complete = false
+                    return FileVisitResult.CONTINUE
+                }
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    if (exc != null) complete = false
+                    return FileVisitResult.CONTINUE
+                }
+            })
+            complete && !Thread.currentThread().isInterrupted
+        } catch (_: IOException) { false } catch (_: SecurityException) { false }
+    }
 
     fun directoryOpenTimes(opened: Map<String, Long>): Map<String, Long> {
         if (opened.isEmpty()) return emptyMap()
         val root = shelfRoot() ?: return emptyMap()
+        val prefix = root.path + File.separator
         return buildMap {
             for ((path, time) in opened) {
                 if (Thread.currentThread().isInterrupted) break
-                if (time <= 0) continue
-                var parent = shelfBook(path, root)?.parentFile
+                if (time <= 0 || !path.startsWith(prefix)) continue
+                var parent = File(path).parentFile
                 while (parent != null && parent != root) {
                     val id = parent.path
                     if (time > (get(id) ?: 0L)) put(id, time)
@@ -108,6 +151,14 @@ internal object FolderAccess {
 
     fun book(location: FolderLocation): File? = shelfRoot()?.let { shelfBook(location.id, it) }
 
+    fun retryLegacyBook(location: FolderLocation): Boolean = try {
+        val root = root()
+        val file = File(location.id)
+        val path = file.toPath()
+        file.isShelfBookPath(root) && !Files.notExists(path, NOFOLLOW_LINKS) &&
+            Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).isRegularFile
+    } catch (_: IOException) { true } catch (_: SecurityException) { true }
+
     private fun shelfRoot(): File? = try {
         root()
     } catch (_: IOException) {
@@ -116,9 +167,12 @@ internal object FolderAccess {
         null
     }
 
+    private fun File.isShelfBookPath(root: File) =
+        this != root && bookExtension(name) in bookTypes && isShelfPath(root) &&
+            root.toPath().relativize(toPath()).none { it.toString().startsWith('.') }
+
     private fun shelfBook(path: String, root: File): File? = try {
-        val file = File(path)
-        file.takeIf { it != root && it.isShelfPath(root) && it.isFile && it.canRead() && bookExtension(it.name) in bookTypes }
+        File(path).takeIf { it.isShelfBookPath(root) && it.isFile && it.canRead() }
     } catch (_: IOException) {
         null
     } catch (_: SecurityException) {

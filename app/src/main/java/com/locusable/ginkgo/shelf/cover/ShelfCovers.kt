@@ -9,7 +9,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
-import com.locusable.ginkgo.shelf.ShelfEntry
 import com.locusable.ginkgo.shelf.ShelfPositions
 import com.locusable.ginkgo.shelf.ShelfSort
 import com.locusable.ginkgo.shelf.cache.CoverDiskCache
@@ -104,11 +103,9 @@ internal class ShelfCovers(private val context: Context) {
             for ((directory, key, cached) in directories) {
                 if (Thread.currentThread().isInterrupted) return@submit
                 val children = FolderAccess.contents(directory.location) as? FolderContents.Items
-                val ordered = children?.entries.orEmpty().orderedBy(sort, opened)
-                val positions = directory.positions
-                val positioned = if (positions.pinnedLocal.isEmpty() && positions.hidden.local.isEmpty()) ordered
-                    else ordered.sortedBy { positions[ShelfEntry.Local(it)] }
-                val items = positioned.asSequence().filterNot { it.isDirectory }.take(4).toList()
+                val ordered = children?.entries.orEmpty().filterNot { it.isDirectory }.orderedBy(sort, opened)
+                val positions = directory.positions.localBooks
+                val items = (if (positions.isDefault) ordered else ordered.sortedBy { positions[it.location.id] }).take(4)
                 if (cached?.items == items) continue
                 val faces = ArrayList<Face>(items.size)
                 for (item in items) {

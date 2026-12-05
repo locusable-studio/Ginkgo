@@ -95,14 +95,15 @@ internal class WeReadCovers private constructor(context: Context) {
         if (this.owner === owner) stopBatch()
     }
 
-    fun clear() {
+    fun clear(complete: ((Boolean) -> Unit)? = null) {
         stopBatch()
         synchronized(cacheLock) {
             val version = ++cacheVersion
             memory.evictAll()
             cacheWorker.execute {
-                disk.clear()
-                diskVersion = version
+                val cleared = disk.clear()
+                if (cleared || complete == null) diskVersion = version
+                if (complete != null) main.post { complete(cleared) }
             }
         }
     }

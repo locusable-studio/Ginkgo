@@ -60,15 +60,27 @@ internal fun <T : ShelfEntry> List<T>.orderedOnShelf(
 
 internal enum class ShelfPosition { PINNED, NORMAL, SUNK }
 
-internal data class ShelfPositions(val hidden: HiddenBooks, val pinnedLocal: Set<String>, val pinnedOnline: Set<String>) {
-    val isDefault get() = hidden.local.isEmpty() && hidden.online.isEmpty() && pinnedLocal.isEmpty() && pinnedOnline.isEmpty()
+internal data class ShelfPositionOverrides(val pinned: Set<String> = emptySet(), val sunk: Set<String> = emptySet()) {
+    val isDefault get() = pinned.isEmpty() && sunk.isEmpty()
 
-    operator fun get(entry: ShelfEntry): ShelfPosition = when {
-        entry.directory -> ShelfPosition.NORMAL
-        entry in hidden -> ShelfPosition.SUNK
-        entry.id in (if (entry is ShelfEntry.Local) pinnedLocal else pinnedOnline) -> ShelfPosition.PINNED
+    operator fun get(id: String): ShelfPosition = when (id) {
+        in sunk -> ShelfPosition.SUNK
+        in pinned -> ShelfPosition.PINNED
         else -> ShelfPosition.NORMAL
     }
+}
+
+internal data class ShelfPositions(
+    val localBooks: ShelfPositionOverrides, val onlineBooks: ShelfPositionOverrides,
+    val localFolders: ShelfPositionOverrides = ShelfPositionOverrides(),
+    val onlineFolders: ShelfPositionOverrides = ShelfPositionOverrides(),
+) {
+    val isDefault get() = localBooks.isDefault && onlineBooks.isDefault && localFolders.isDefault && onlineFolders.isDefault
+
+    operator fun get(entry: ShelfEntry): ShelfPosition = when (entry) {
+        is ShelfEntry.Local -> if (entry.directory) localFolders else localBooks
+        is ShelfEntry.Online -> if (entry.directory) onlineFolders else onlineBooks
+    }[entry.id]
 }
 
 internal data class HiddenBooks(val local: Set<String>, val online: Set<String>) {

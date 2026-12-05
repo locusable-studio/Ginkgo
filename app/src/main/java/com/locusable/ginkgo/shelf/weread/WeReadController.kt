@@ -26,6 +26,10 @@ internal class WeReadController private constructor(private val context: Context
         private set
     var notice: Notice? = null
         private set
+    var forgetFailed = false
+        private set
+    var forgetting = false
+        private set
     var snapshot = WeReadSnapshot()
         private set
     var profile: WeReadWeb.Profile? = null
@@ -90,7 +94,8 @@ internal class WeReadController private constructor(private val context: Context
                 readingAccount = saved.account
                 readings.forEach { (id, reading) -> readingCache.put(id, CachedReading(0L, 0L, reading, failed = false)) }
             }
-            setState(State.IDLE)
+            val pending = snapshot.pendingClearAccount
+            if (pending == null) setState(State.IDLE) else forgetPending(pending)
             val callbacks = loadedCallbacks.toList()
             loadedCallbacks.clear()
             callbacks.forEach { it() }
@@ -130,11 +135,11 @@ internal class WeReadController private constructor(private val context: Context
 
     private val shelfCooldown = ShelfSyncCooldown()
 
-    fun sync(afterLogin: Boolean = false) {
+    fun sync(force: Boolean = false) {
         if (state != State.IDLE) return
         val before = snapshot
         val session = before.session ?: return
-        if (!afterLogin && !shelfCooldown.ready(SystemClock.elapsedRealtime())) return
+        if (!force && !shelfCooldown.ready(SystemClock.elapsedRealtime())) return
         setState(State.SYNCING)
         runTask({
             var active = session
@@ -243,7 +248,7 @@ internal class WeReadController private constructor(private val context: Context
     }
 
     fun beginLogin() {
-        if (state != State.IDLE || snapshot.session != null || observers.isEmpty()) return
+        if (state != State.IDLE || snapshot.session != null || snapshot.pendingClearAccount != null || observers.isEmpty()) return
         val request = ++generation
         setState(State.STARTING_LOGIN)
         runTask({
@@ -277,21 +282,54 @@ internal class WeReadController private constructor(private val context: Context
 
     fun forget() {
         if (state != State.IDLE) return
+        snapshot.pendingClearAccount?.let { return forgetPending(it) }
+        val account = snapshot.account ?: return
         invalidateProfileRequest()
+        forgetting = true
         setState(State.SAVING)
-        runTask({
-            store.save(WeReadSnapshot())
-            store.clearProfile()
-            store.clearReadings()
-        }) { result ->
-            if (result.isSuccess) {
-                WeReadCovers.get(context).clear()
-                openHistory.forget(snapshot.account)
-                snapshot = WeReadSnapshot()
+        runTask({ store.saveSignedOut(pendingClearAccount = account) }) { result ->
+            val pending = result.getOrNull()
+            if (pending == null) {
+                finishForgetting(false)
+            } else {
+                snapshot = pending
                 profile = null
+                forgetPending(account)
             }
-            setState(State.IDLE)
         }
+    }
+
+    private fun forgetPending(account: String) {
+        forgetting = true
+        setState(State.SAVING)
+        WeReadCovers.get(context).clear { cleared ->
+            if (!cleared) {
+                finishForgetting(false)
+                return@clear
+            }
+            openHistory.eraseCalendar(account) { erased ->
+                main.post {
+                    if (!erased) {
+                        finishForgetting(false)
+                        return@post
+                    }
+                    runTask({
+                        openHistory.eraseRecency(account)
+                        store.clearAccountCaches()
+                        store.saveSignedOut(pendingClearAccount = null)
+                    }) { result ->
+                        result.getOrNull()?.let { snapshot = it }
+                        finishForgetting(result.isSuccess)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun finishForgetting(success: Boolean) {
+        forgetting = false
+        forgetFailed = !success
+        setState(State.IDLE)
     }
 
     private fun poll(otp: String?) {
@@ -352,10 +390,11 @@ internal class WeReadController private constructor(private val context: Context
                 WeReadCovers.get(context).clear()
                 openHistory.clearRecency()
             }
+            forgetFailed = false
             snapshot = after
             setState(State.IDLE)
             // Successful authorization should still open the online shelf if local storage is temporarily unavailable.
-            sync(afterLogin = true)
+            sync(force = true)
         }
     }
 

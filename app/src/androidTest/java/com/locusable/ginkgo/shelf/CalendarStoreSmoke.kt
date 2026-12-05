@@ -5,7 +5,11 @@ import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Bundle
+import com.locusable.ginkgo.settings.InkPreferences
 import com.locusable.ginkgo.settings.ShelfSources
+import com.locusable.ginkgo.shelf.local.FolderItem
+import com.locusable.ginkgo.shelf.local.FolderLocation
+import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import java.time.LocalDate
 import java.util.UUID
 
@@ -25,12 +29,93 @@ class CalendarStoreSmoke : Instrumentation() {
             override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences(prefix + name, mode)
         }
         val name = prefix + "reading-calendar.db"
-        val result = runCatching { verifyStore(isolated, name) }
+        val upgradeName = prefix + "v1.db"
+        val legacyName = prefix + "legacy.db"
+        val result = runCatching {
+            verifyStore(isolated, name)
+            verifyUpgrade(isolated, upgradeName)
+            verifyLegacyRecency(isolated, legacyName)
+            verifyShelfFolderPositions(isolated)
+            verifyWeReadResetStore(isolated)
+            com.locusable.ginkgo.ui.page.verifyShelfReturnState()
+        }
         targetContext.deleteDatabase(name)
-        for (name in listOf("folder_open_times", "weread_open_times")) targetContext.deleteSharedPreferences(prefix + name)
+        targetContext.deleteDatabase(upgradeName)
+        targetContext.deleteDatabase(legacyName)
+        for (name in listOf("folder_open_times", "folder_recency", "weread_open_times", "ink")) targetContext.deleteSharedPreferences(prefix + name)
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
-            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "Calendar migration, reconciliation and recording passed.\n")
+            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "Calendar and shelf checks passed.\n")
         })
+    }
+
+    private fun verifyShelfFolderPositions(context: Context) {
+        val prefs = InkPreferences(context)
+        val folder = ShelfEntry.Local(FolderItem(FolderLocation("/Books/Sub", "Sub"), true, 0, 0))
+        val group = ShelfEntry.Online(WeReadEntry.Group("shared", "分组", emptyList()))
+        val book = ShelfEntry.Online(WeReadEntry.Book("shared", "书", 0, null, null))
+        prefs.setShelfPosition(folder, null, ShelfPosition.PINNED)
+        prefs.setShelfPosition(group, "A", ShelfPosition.SUNK)
+        val reopened = InkPreferences(context)
+        val positions = reopened.shelfPositions("A")
+        check(positions[folder] == ShelfPosition.PINNED && positions[group] == ShelfPosition.SUNK)
+        check(positions[book] == ShelfPosition.NORMAL && reopened.shelfPositions("B")[group] == ShelfPosition.NORMAL)
+        check(reopened.hiddenBooks("A") == HiddenBooks(emptySet(), emptySet()))
+        reopened.setShelfPosition(folder, null, ShelfPosition.SUNK)
+        check(reopened.shelfPositions(null)[folder] == ShelfPosition.SUNK)
+        reopened.setShelfPosition(folder, null, ShelfPosition.NORMAL)
+        reopened.setShelfPosition(group, "A", ShelfPosition.NORMAL)
+        check(reopened.shelfPositions("A").isDefault)
+    }
+
+    private fun verifyLegacyRecency(context: Context, name: String) {
+        val today = LocalDate.of(2026, 11, 25)
+        val path = "/Books/legacy.txt"
+        val unavailable = "/Books/unavailable.txt"
+        val at = 12345L
+        check(context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE).edit()
+            .putLong(path, at).putLong(unavailable, at).commit())
+        CalendarDatabase(context, name).use { db ->
+            val legacy = db.localReadingRecords()
+            check(legacy.legacy == mapOf(path to at, unavailable to at))
+            val book = CalendarBook("legacy", "Old book", path, size = 8)
+            val adoption = LegacyRecencyAdoption(listOf(LocalOpen(book, at)), setOf(path))
+            check(db.reconcileLocal(legacy, adoption, emptyList()))
+            check(db.localOpens().single { it.book.id == book.id } == LocalOpen(book, at))
+            check(db.localReadingRecords().legacy == mapOf(unavailable to at))
+            check(db.counts(BookOwner.local, today).sum() == 0)
+
+            val before = db.localReadingRecords()
+            db.record(BookOwner.local, book.copy(path = "/Books/moved.txt"), today.toEpochDay(), at + 1)
+            check(!db.reconcileLocal(before, LegacyRecencyAdoption(emptyList(), emptySet()), listOf(book.copy(visible = false))))
+            check(db.counts(BookOwner.local, today).last() == 1)
+        }
+    }
+
+    private fun verifyUpgrade(context: Context, name: String) {
+        val date = LocalDate.of(2026, 12, 1)
+        val day = date.toEpochDay()
+        val at = date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() + 12345
+        val path = "/Books/a.txt"
+        check(context.getSharedPreferences("folder_recency", Context.MODE_PRIVATE).edit()
+            .putBoolean("initialized", true).putLong(path, at).putLong("/Books/unread.txt", at + 1).commit())
+        context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+            db.execSQL("""CREATE TABLE book(book_key INTEGER PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
+                book_id TEXT NOT NULL, title TEXT, path TEXT, visible INTEGER NOT NULL DEFAULT 0, UNIQUE(source,account,book_id))""")
+            db.execSQL("""CREATE TABLE daily_open(book_key INTEGER NOT NULL REFERENCES book(book_key) ON DELETE CASCADE,
+                day INTEGER NOT NULL, title TEXT, PRIMARY KEY(book_key,day))""")
+            db.execSQL("CREATE INDEX opens_by_day ON daily_open(day,book_key)")
+            db.execSQL("INSERT INTO book VALUES(1,'local','','original','A',?,1)", arrayOf(path))
+            db.execSQL("INSERT INTO daily_open VALUES(1,?,'A')", arrayOf(day))
+            db.version = 1
+        }
+        CalendarDatabase(context, name).use { db ->
+            val open = db.localOpens().single()
+            check(open.at == at && open.book.id == "original" && open.book.path == path)
+            db.updateBooks(BookOwner.local, listOf(open.book.copy(path = "/Books/sub/a.txt", size = 12)))
+            check(db.localOpens().single() == open.copy(book = open.book.copy(path = "/Books/sub/a.txt", size = 12)))
+            check(db.day(date, ShelfSources(true, false), null).books.single().second.path == "/Books/sub/a.txt")
+            check(db.counts(BookOwner.local, date).last() == 1)
+        }
     }
 
     private fun verifyStore(context: Context, databaseName: String) {
@@ -58,8 +143,8 @@ class CalendarStoreSmoke : Instrumentation() {
             check(db.day(today.minusDays(1), localOnly, null).books.single().second.title == "Yesterday")
             val cloud = db.books(a, past).single()
             db.updateBooks(a, listOf(cloud.copy(visible = true)))
-            db.record(b, CalendarBook("shared", "Account B", null), day)
-            db.record(b, CalendarBook("shared", "Account B", null), day) // same-day opens count once
+            db.record(b, CalendarBook("shared", "Account B", null), day, 1234L)
+            db.record(b, CalendarBook("shared", "Account B", null), day, 1234L) // same-day opens count once
             check(db.day(today, both, "A").books.map { it.second.title } == listOf("Today", "WeRead"))
             check(db.day(today, both, "B").books.map { it.second.title } == listOf("Today", "Account B"))
             db.updateBooks(local, listOf(original.copy(visible = false)))
@@ -70,7 +155,8 @@ class CalendarStoreSmoke : Instrumentation() {
         CalendarDatabase(context, databaseName).use { db ->
             check(db.counts(a, today).last() == 1 && db.counts(local, today).sum() == 0)
             val book = db.books(local, past).single { it.id == "shared" }
-            db.record(local, book.copy(visible = true), day)
+            db.record(local, book.copy(visible = true), day, 5678L)
+            check(db.localOpens().single { it.book.id == "shared" }.at == 5678L)
             check(db.counts(local, today).takeLast(2) == listOf(1, 1))
             check(db.day(today, localOnly, null).recordedCount == 2)
             db.forgetWeRead("A")
