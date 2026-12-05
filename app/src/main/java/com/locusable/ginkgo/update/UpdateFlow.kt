@@ -12,6 +12,7 @@ import android.util.AndroidRuntimeException
 import android.view.View
 import com.locusable.ginkgo.ui.showPaperDialog
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -232,7 +233,7 @@ internal class PendingInstall(private val resolve: (String) -> File?, private va
     var saved: String? = null
 
     fun proceed(name: String, openSettings: Boolean = false, retry: Boolean = false): InstallStep {
-        val apk = resolve(name) ?: return InstallStep.Missing
+        val apk = try { resolve(name) } catch (_: IOException) { null } ?: return InstallStep.Missing
         if (allowed()) return InstallStep.Install(apk)
         if (!openSettings) return InstallStep.Ask(name, retry)
         saved = name

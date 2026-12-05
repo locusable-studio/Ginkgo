@@ -57,6 +57,19 @@ internal class SettingsPage(
     private val weReadAccountTag = Any()
     private val updateTag = Any()
 
+    private class AccountSlot(context: Context) : LinearLayout(context) {
+        var retryHadFocus = false
+
+        init {
+            orientation = VERTICAL
+            descendantFocusability = FOCUS_BEFORE_DESCENDANTS
+            isFocusable = false
+            defaultFocusHighlightEnabled = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            background = context.pressBackground()
+        }
+    }
+
     fun updateHasFocus(root: View?) = root?.findViewWithTag<View>(updateTag)?.hasFocus() == true
     fun focusUpdate(root: View) { root.findViewWithTag<View>(updateTag)?.requestFocus() }
 
@@ -89,7 +102,7 @@ internal class SettingsPage(
 
         gap(SETTINGS_SECTION_GAP_DP)
         section("账号", "")
-        addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; tag = weReadAccountTag })
+        addView(AccountSlot(context).apply { tag = weReadAccountTag })
         updateAccount(this, controller)
 
         gap(SETTINGS_SECTION_GAP_DP)
@@ -99,12 +112,13 @@ internal class SettingsPage(
     }
 
     fun updateAccount(root: View, controller: WeReadController) {
-        val slot = root.findViewWithTag<LinearLayout>(weReadAccountTag) ?: return
+        val slot = root.findViewWithTag<AccountSlot>(weReadAccountTag) ?: return
         val display = accountRow(controller.state, controller.notice, controller.snapshot.session != null,
             controller.forgetting, controller.forgetFailed, controller.profile)
         val (profile, title, ready) = display
         if (slot.getChildAt(0)?.tag == display) return
         val focused = slot.hasFocus()
+        val retryHadFocus = slot.getChildAt(1)?.hasFocus() == true || (slot.isFocused && slot.retryHadFocus)
         val icon = profile?.avatar?.let { avatar ->
             ImageView(context).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
@@ -121,10 +135,19 @@ internal class SettingsPage(
                 action(click = openWeReadAccount)
             } else isEnabled = false
         }
+        if (!ready) {
+            slot.retryHadFocus = retryHadFocus
+            slot.isFocusable = true
+            if (focused) slot.requestFocus()
+        }
         slot.removeAllViews()
         slot.addView(row)
         if (display.retrySync) slot.actionRow("同步失败，重新同步", InkGlyph.Kind.REFRESH) { controller.sync(force = true) }
-        if (focused) row.requestFocus()
+        if (ready) {
+            if (focused) (slot.getChildAt(1)?.takeIf { retryHadFocus } ?: row).requestFocus()
+            slot.isFocusable = false
+            slot.retryHadFocus = false
+        }
     }
 
     private fun toggle(name: String, checked: Boolean, onToggle: ((Boolean) -> Unit)? = null) = CheckBox(context).apply {

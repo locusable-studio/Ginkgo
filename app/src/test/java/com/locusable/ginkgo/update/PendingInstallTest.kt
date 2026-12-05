@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 
 class PendingInstallTest {
     private val apk = File("${"a".repeat(64)}.apk")
@@ -38,6 +39,15 @@ class PendingInstallTest {
         val afterInstaller = flow(restored.saved)
         assertEquals(InstallStep.Finished, afterInstaller.resume())
         assertNull(afterInstaller.resume())
+    }
+
+    @Test fun resolverIoFailureIsHandledOnInitialInstallAndPermissionReturn() {
+        val flow = PendingInstall({ throw IOException() }, { error("A missing APK does not need permission") })
+        assertEquals(InstallStep.Missing, flow.proceed(apk.name))
+        assertNull(flow.saved)
+        flow.saved = apk.name
+        assertEquals(InstallStep.Missing, flow.resume())
+        assertNull(flow.saved)
     }
 
     @Test fun retryRechecksLocalPermissionAndFileBeforeLeavingTheApp() {

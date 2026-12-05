@@ -42,7 +42,7 @@ internal fun migratedLocalOpenTime(day: Long, pathTime: Long?, unique: Boolean, 
 internal class CalendarDatabase(
     private val context: Context,
     databaseName: String = "reading-calendar.db",
-) : SQLiteOpenHelper(context, databaseName, null, 2) {
+) : SQLiteOpenHelper(context, databaseName, null, 3) {
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -61,11 +61,27 @@ internal class CalendarDatabase(
         migrate(BookOwner.local, local)
         (online["account"] as? String)?.takeIf { it.isNotEmpty() }?.let { migrate(BookOwner.weRead(it), online) }
         addLocalRecency(db)
+        addLegacyRecencyImport(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2)
-        addLocalRecency(db)
+        check(oldVersion in 1..2 && newVersion == 3)
+        if (oldVersion == 1) addLocalRecency(db)
+        addLegacyRecencyImport(db)
+    }
+
+    private fun addLegacyRecencyImport(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE local_recency_import(path TEXT PRIMARY KEY NOT NULL, opened_at INTEGER NOT NULL)")
+        val legacy = context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE).all
+        val claimed = legacyCalendarOpens(legacy, local = true).mapNotNull { it.book.path }.toHashSet()
+        db.rawQuery("SELECT path FROM book WHERE source='local' AND account='' AND path IS NOT NULL", null).use { rows ->
+            while (rows.moveToNext()) claimed += rows.getString(0)
+        }
+        for ((path, at) in legacy) {
+            if (at is Long && at > 0 && path.startsWith('/') && path !in claimed) {
+                db.execSQL("INSERT INTO local_recency_import VALUES(?,?)", arrayOf(path, at))
+            }
+        }
     }
 
     private fun addLocalRecency(db: SQLiteDatabase) {
@@ -87,13 +103,31 @@ internal class CalendarDatabase(
     }
 
     fun localOpens(): List<LocalOpen> = readableDatabase.rawQuery("""SELECT book_id,title,path,visible,last_local_open,byte_size
-        FROM book WHERE source='local' AND account=''""", null).use { c ->
+        FROM book WHERE source='local' AND account='' ORDER BY book_key""", null).use { c ->
         buildList {
             while (c.moveToNext()) {
                 val size = if (c.isNull(5)) null else c.getLong(5)
                 add(LocalOpen(CalendarBook(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) != 0, size), c.getLong(4)))
             }
         }
+    }
+
+    fun localReadingRecords() = LocalReadingRecords(localOpens(), readableDatabase.rawQuery(
+        "SELECT path,opened_at FROM local_recency_import", null,
+    ).use { rows -> buildMap { while (rows.moveToNext()) put(rows.getString(0), rows.getLong(1)) } })
+
+    fun reconcileLocal(expected: LocalReadingRecords, adopted: LegacyRecencyAdoption, changed: List<CalendarBook>): Boolean {
+        // An open recorded while the files were being checked must take precedence over that scan.
+        if (expected != localReadingRecords()) return false
+        if (adopted.processed.isEmpty() && changed.isEmpty()) return true
+        writableDatabase.transaction {
+            for ((book, at) in adopted.opens) execSQL("""INSERT OR IGNORE INTO book
+                (source,account,book_id,title,path,visible,last_local_open,byte_size) VALUES('local','',?,?,?,?,?,?)""",
+                arrayOf<Any?>(book.id, book.title, book.path, if (book.visible) 1 else 0, at, book.size))
+            writeChangedBooks(this, BookOwner.local, changed)
+            for (path in adopted.processed) delete("local_recency_import", "path=?", arrayOf(path))
+        }
+        return true
     }
 
     private fun writeOpen(db: SQLiteDatabase, owner: BookOwner, book: CalendarBook, day: Long) {
@@ -107,8 +141,11 @@ internal class CalendarDatabase(
 
     fun record(owner: BookOwner, book: CalendarBook, day: Long, at: Long) = writableDatabase.transaction {
         writeOpen(this, owner, book, day)
-        if (owner == BookOwner.local) execSQL("UPDATE book SET last_local_open=? WHERE source=? AND account=? AND book_id=?",
-            arrayOf<Any>(at, owner.source, owner.account, book.id))
+        if (owner == BookOwner.local) {
+            execSQL("UPDATE book SET last_local_open=?,byte_size=COALESCE(?,byte_size) WHERE source=? AND account=? AND book_id=?",
+                arrayOf<Any?>(at, book.size, owner.source, owner.account, book.id))
+            book.path?.let { delete("local_recency_import", "path=?", arrayOf(it)) }
+        }
     }
 
     /** Include invisible identities: a book that returns to the shelf restores its old dates. */
@@ -119,11 +156,12 @@ internal class CalendarDatabase(
     }
 
     fun updateBooks(owner: BookOwner, changed: List<CalendarBook>) {
-        if (changed.isEmpty()) return
-        writableDatabase.transaction {
-            for (book in changed) execSQL("UPDATE book SET visible=?,title=?,path=?,byte_size=COALESCE(?,byte_size) WHERE source=? AND account=? AND book_id=?",
-                arrayOf<Any?>(if (book.visible) 1 else 0, book.title, book.path, book.size, owner.source, owner.account, book.id))
-        }
+        if (changed.isNotEmpty()) writableDatabase.transaction { writeChangedBooks(this, owner, changed) }
+    }
+
+    private fun writeChangedBooks(db: SQLiteDatabase, owner: BookOwner, changed: List<CalendarBook>) {
+        for (book in changed) db.execSQL("UPDATE book SET visible=?,title=?,path=?,byte_size=COALESCE(?,byte_size) WHERE source=? AND account=? AND book_id=?",
+            arrayOf<Any?>(if (book.visible) 1 else 0, book.title, book.path, book.size, owner.source, owner.account, book.id))
     }
 
     /** Only the user's explicit account cache reset erases opens; shelf reconciliation never does. */
@@ -178,9 +216,9 @@ internal class ReadingHistory private constructor(context: Context) {
         }
     }
 
-    fun record(owner: BookOwner, id: String, title: String, path: String?, at: Long) {
+    fun record(owner: BookOwner, id: String, title: String, path: String?, at: Long, size: Long? = null) {
         val day = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
-        submit { it.record(owner, CalendarBook(id, title, path), day, at) }
+        submit { it.record(owner, CalendarBook(id, title, path, size = size), day, at) }
     }
 
     companion object {

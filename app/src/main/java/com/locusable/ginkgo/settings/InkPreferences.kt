@@ -9,6 +9,7 @@ import com.locusable.ginkgo.shelf.ReadingHistory
 import com.locusable.ginkgo.shelf.HiddenBooks
 import com.locusable.ginkgo.shelf.ShelfEntry
 import com.locusable.ginkgo.shelf.ShelfPosition
+import com.locusable.ginkgo.shelf.ShelfPositionOverrides
 import com.locusable.ginkgo.shelf.ShelfPositions
 import com.locusable.ginkgo.shelf.local.FolderLocation
 
@@ -16,19 +17,6 @@ internal data class ShelfSources(val local: Boolean, val weRead: Boolean)
 
 internal class InkPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("ink", Context.MODE_PRIVATE)
-    private val folderOpens by lazy {
-        context.getSharedPreferences("folder_recency", Context.MODE_PRIVATE).also { recent ->
-            synchronized(recent) {
-                if (!recent.contains("initialized")) {
-                    val edit = recent.edit()
-                    context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE).all.forEach { (path, time) ->
-                        if (path.startsWith('/') && time is Long) edit.putLong(path, time)
-                    }
-                    edit.putBoolean("initialized", true).apply()
-                }
-            }
-        }
-    }
     val calendar by lazy { ReadingHistory.get(context) }
 
     init {
@@ -68,14 +56,8 @@ internal class InkPreferences(context: Context) {
         get() = prefs.getBoolean("show_about_tab", true)
         set(value) { prefs.edit().putBoolean("show_about_tab", value).apply() }
 
-    fun folderOpenTimes(): Map<String, Long> = folderOpens.all.mapNotNull { (id, time) ->
-        if (id.startsWith('/')) (time as? Long)?.let { id to it } else null
-    }.toMap()
-
-    fun recordBookOpen(location: FolderLocation, bookId: String, title: String) {
-        val now = System.currentTimeMillis()
-        calendar.record(BookOwner.local, bookId, title, location.id, now)
-        folderOpens.edit().putLong(location.id, now).apply()
+    fun recordBookOpen(location: FolderLocation, bookId: String, title: String, size: Long) {
+        calendar.record(BookOwner.local, bookId, title, location.id, System.currentTimeMillis(), size)
     }
 
     fun hiddenBooks(account: String?) = HiddenBooks(
@@ -83,17 +65,19 @@ internal class InkPreferences(context: Context) {
         account?.let { prefs.getStringSet(onlineHiddenKey(it), null) }.orEmpty(),
     )
 
-    fun shelfPositions(account: String?) = ShelfPositions(
-        hiddenBooks(account), prefs.getStringSet("shelf_pinned_local", null).orEmpty(),
-        account?.let { prefs.getStringSet("shelf_pinned_weread:$it", null) }.orEmpty(),
-    )
-
-    fun setBookPosition(entry: ShelfEntry, account: String?, position: ShelfPosition) {
-        if (entry.directory) return
-        val (pinnedKey, hiddenKey) = when (entry) {
-            is ShelfEntry.Local -> "shelf_pinned_local" to "home_hidden_local"
-            is ShelfEntry.Online -> "shelf_pinned_weread:$account" to onlineHiddenKey(account ?: return)
+    fun shelfPositions(account: String?): ShelfPositions {
+        fun overrides(local: Boolean, folder: Boolean): ShelfPositionOverrides {
+            val (pinned, sunk) = shelfPositionKeys(local, folder, account) ?: return ShelfPositionOverrides()
+            return ShelfPositionOverrides(prefs.getStringSet(pinned, null).orEmpty(), prefs.getStringSet(sunk, null).orEmpty())
         }
+        return ShelfPositions(
+            localBooks = overrides(local = true, folder = false), onlineBooks = overrides(local = false, folder = false),
+            localFolders = overrides(local = true, folder = true), onlineFolders = overrides(local = false, folder = true),
+        )
+    }
+
+    fun setShelfPosition(entry: ShelfEntry, account: String?, position: ShelfPosition) {
+        val (pinnedKey, sunkKey) = shelfPositionKeys(entry is ShelfEntry.Local, entry.directory, account) ?: return
         val editor = prefs.edit()
         fun set(key: String, enabled: Boolean) {
             val before = prefs.getStringSet(key, null).orEmpty()
@@ -102,8 +86,16 @@ internal class InkPreferences(context: Context) {
             if (after.isEmpty()) editor.remove(key) else editor.putStringSet(key, after)
         }
         set(pinnedKey, position == ShelfPosition.PINNED)
-        set(hiddenKey, position == ShelfPosition.SUNK)
+        set(sunkKey, position == ShelfPosition.SUNK)
         editor.apply()
+    }
+
+    private fun shelfPositionKeys(local: Boolean, folder: Boolean, account: String?): Pair<String, String>? = when {
+        local && folder -> "shelf_pinned_local_folder" to "shelf_sunk_local_folder"
+        local -> "shelf_pinned_local" to "home_hidden_local"
+        account == null -> null
+        folder -> "shelf_pinned_weread_folder:$account" to "shelf_sunk_weread_folder:$account"
+        else -> "shelf_pinned_weread:$account" to onlineHiddenKey(account)
     }
 
     private fun onlineHiddenKey(account: String) = "home_hidden_weread:$account"

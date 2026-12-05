@@ -21,6 +21,7 @@ internal class WeReadSnapshot(
     val account: String? = null,
     val session: WeReadWeb.Session? = null,
     val shelf: WeReadShelf? = null,
+    val pendingClearAccount: String? = null,
 ) {
     // Called on the worker: observers can compare references instead of walking two large shelves on the UI thread.
     fun synced(active: WeReadWeb.Session, updated: WeReadShelf): WeReadSnapshot {
@@ -48,6 +49,9 @@ internal class WeReadStore(context: Context) {
         } catch (_: FileNotFoundException) {
             return WeReadSnapshot()
         }
+        json.value("pendingClearAccount", 64)?.let { account ->
+            return WeReadSnapshot(pendingClearAccount = account).also { persisted = it }
+        }
         val account = json.value("account", 64) ?: return WeReadSnapshot()
         val cookies = json.optJSONObject("cookies")?.let { jar ->
             jar.keys().asSequence().associateWith { jar.getString(it) }
@@ -60,12 +64,33 @@ internal class WeReadStore(context: Context) {
         if (snapshot === persisted) return
         val bytes = JSONObject().apply {
             put("account", snapshot.account)
+            put("pendingClearAccount", snapshot.pendingClearAccount)
             snapshot.session?.let { put("cookies", JSONObject(it.cookies)) }
             snapshot.shelf?.let { put("shelf", it.toJson()) }
         }.toString().toByteArray(Charsets.UTF_8)
         if (bytes.size > MAX_BYTES) throw IOException()
         write(file, bytes)
         persisted = snapshot
+    }
+
+    fun saveSignedOut(pendingClearAccount: String?): WeReadSnapshot {
+        save(WeReadSnapshot(pendingClearAccount = pendingClearAccount))
+        // AtomicFile can log a failed rename without throwing; verify before crossing stores.
+        return load().also {
+            if (it.account != null || it.pendingClearAccount != pendingClearAccount) throw IOException()
+        }
+    }
+
+    fun clearAccountCaches() {
+        for (cache in listOf(profileFile, readingFile)) {
+            cache.delete()
+            try {
+                cache.openRead().close()
+                throw IOException()
+            } catch (_: FileNotFoundException) {
+                if (cache.baseFile.exists()) throw IOException()
+            }
+        }
     }
 
     fun loadReadings(account: String): Map<String, BookReading> = try {

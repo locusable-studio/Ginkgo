@@ -185,7 +185,6 @@ class InkActivity : Activity() {
     private var searchGeneration = 0
     private var folderTrail = emptyList<FolderLocation>()
     private var folderContents: FolderContents = FolderContents.Loading
-    private var directoryOpenTimes = emptyMap<String, Long>()
     private var folderRequest = 0
     private var openFolderContents: FolderContents = FolderContents.Loading
     private var openFolderRequest = 0
@@ -204,7 +203,7 @@ class InkActivity : Activity() {
     private val wallpaperExport = lazy {
         WallpaperExport(this, prefs, weRead, weReadHistory, covers, weReadCovers.value,
             isSettingsActive = { resumed && page == LauncherPage.SETTINGS },
-            canReadLocalBooks = ::canReadLocalBooks,
+            refreshLocalReading = { ready -> homeReading.value.refreshLocal(::canReadLocalBooks, ready) },
         )
     }
     private var resumed = false
@@ -229,7 +228,10 @@ class InkActivity : Activity() {
         if (page == LauncherPage.HOME) {
             val accountChanged = previous?.account != current.account
             if (accountChanged) editDialog?.dismiss()
-            if (accountChanged || shelfChanged) reloadHomeReading()
+            if (accountChanged || shelfChanged) {
+                reloadHomeReading()
+                if (shelfChanged && !accountChanged) refreshDayDialog?.invoke()
+            }
             val home = if (accountChanged || shelfChanged) currentHomeReading() else null
             if (home != null && (accountChanged || renderedHome != home)) {
                 render(scrollY = body?.scrollY ?: 0, home = home)
@@ -317,7 +319,7 @@ class InkActivity : Activity() {
         dismissShelfFolder(refreshRoot = false)
         if (wallpaperExport.isInitialized()) wallpaperExport.value.close()
         folderRequest++
-        if (homeReading.isInitialized()) homeReading.value.cancelLoad()
+        if (homeReading.isInitialized()) homeReading.value.close()
         if (appList.isInitialized()) appList.value.close()
         folderWorker.shutdownNow()
         covers.close()
@@ -406,7 +408,7 @@ class InkActivity : Activity() {
         if (next !in visiblePages) return
         if (page != next) {
             pendingBook = null
-            if (page == LauncherPage.HOME && homeReading.isInitialized()) homeReading.value.cancelLoad()
+            if (page == LauncherPage.HOME && homeReading.isInitialized()) homeReading.value.cancelCounts()
             if (page == LauncherPage.SETTINGS && wallpaperExport.isInitialized()) wallpaperExport.value.leaveSettings()
             when (next) {
                 LauncherPage.APPS -> appsScroll = TileScroll()
@@ -452,6 +454,7 @@ class InkActivity : Activity() {
             }
             else -> return
         }
+        if (prefs.shelfSources.local) reloadLocalReading()
         if (prefs.shelfSources.weRead) weRead.whenLoaded {
             if (resumed && !isDestroyed && (page == LauncherPage.HOME || page == LauncherPage.SHELF) &&
                 prefs.shelfSources.weRead) weRead.sync()
@@ -499,7 +502,7 @@ class InkActivity : Activity() {
         } else null
         val withBooks = page == LauncherPage.SHELF
         val sort = if (page == LauncherPage.SHELF) ShelfSort.LAST_OPENED else ShelfSort.NAME
-        val opened = if (withBooks) prefs.folderOpenTimes() else emptyMap()
+        val opened = if (withBooks) localShelfReading()?.opened.orEmpty() else emptyMap()
         val onlineOpened = if (withBooks) weReadHistory.times(weRead.snapshot.account) else emptyMap()
         val content = column().apply {
             setPadding(0, 0, 0, dp(PAGE_BOTTOM_DP))
@@ -685,8 +688,11 @@ class InkActivity : Activity() {
             val request = ++generation
             load?.cancel(true)
             load = homeReading.value.booksOnDay(day, snapshot, sources, canReadLocalBooks()) { books ->
-                if (request != generation || !resumed || !dialog.isShowing || dayDialog !== dialog ||
-                    !snapshot.matchesDayRequest(weRead.snapshot, sources, prefs.shelfSources)) return@booksOnDay
+                if (request != generation || !resumed || !dialog.isShowing || dayDialog !== dialog) return@booksOnDay
+                if (!snapshot.matchesDayRequest(weRead.snapshot, sources, prefs.shelfSources)) {
+                    refreshDay()
+                    return@booksOnDay
+                }
                 if (books != null && books == displayed) return@booksOnDay
                 val position = listOnScreen?.tileScroll()
                 listOnScreen = null
@@ -735,8 +741,30 @@ class InkActivity : Activity() {
         }
     }
 
+    private fun localShelfReading() = homeReading.value.localShelf.takeIf { prefs.shelfSources.local && canReadLocalBooks() }
+
+    private fun reloadLocalReading() {
+        val before = localShelfReading()
+        homeReading.value.refreshLocal(::canReadLocalBooks) { local ->
+            if (!resumed || isDestroyed || local == null || !prefs.shelfSources.local) return@refreshLocal
+            when (page) {
+                LauncherPage.HOME -> {
+                    if (local != before) {
+                        val home = currentHomeReading()
+                        if (renderedHome != home) render(home = home)
+                    }
+                    reloadHomeReading()
+                }
+                LauncherPage.SHELF -> {
+                    if (local.opened != before?.opened || local.directories != before?.directories) render()
+                }
+                else -> Unit
+            }
+        }
+    }
+
     private fun reloadHomeReading() {
-        homeReading.value.reload(weRead.snapshot, ::canReadLocalBooks) {
+        homeReading.value.reload(weRead.snapshot) {
             if (resumed && !isDestroyed && page == LauncherPage.HOME) {
                 val home = currentHomeReading()
                 if (renderedHome != home) render(scrollY = body?.scrollY ?: 0, home = home)
@@ -827,7 +855,6 @@ class InkActivity : Activity() {
             renderedShelfSources = sources
             if (!sources.local) {
                 folderContents = FolderContents.Loading
-                directoryOpenTimes = emptyMap()
                 folderRequest++
             }
         }
@@ -845,7 +872,7 @@ class InkActivity : Activity() {
                 cloudShelf?.books.orEmpty().filter { it.name.contains(shelfQuery, ignoreCase = true) }
                     .forEach { add(ShelfEntry.Online(it)) }
             }
-        }.orderedOnShelf(sort, opened, onlineOpened, positions, directories = directoryOpenTimes)
+        }.orderedOnShelf(sort, opened, onlineOpened, positions, directories = localShelfReading()?.directories.orEmpty())
         val message = if (entries.isEmpty()) when {
             !sources.local && !sources.weRead -> "未开启书架来源"
             local == FolderContents.Loading -> "正在读取书架…"
@@ -890,7 +917,10 @@ class InkActivity : Activity() {
     }
 
     private fun openShelfEntry(entry: ShelfEntry) {
-        if (!entry.directory) cancelFolderRead()
+        if (!entry.directory) {
+            restoredFolder = null
+            cancelFolderRead()
+        }
         when (entry) {
             is ShelfEntry.Local -> openFolderItem(entry.item)
             is ShelfEntry.Online -> when (val item = entry.entry) {
@@ -908,7 +938,9 @@ class InkActivity : Activity() {
         if (pendingBook != null) return
         pendingBook = item
         folderWorker.execute {
-            val bookId = FolderAccess.book(item.location)?.let(DuokanBookLink::idFor)
+            val file = FolderAccess.book(item.location)
+            val size = file?.length() ?: 0L
+            val bookId = file?.let(DuokanBookLink::idFor)?.takeIf { file.length() == size }
             runOnUiThread {
                 if (isDestroyed || pendingBook !== item) return@runOnUiThread
                 pendingBook = null
@@ -925,7 +957,7 @@ class InkActivity : Activity() {
                     toast("未找到支持续读链接的多看阅读器")
                     return@runOnUiThread
                 }
-                prefs.recordBookOpen(item.location, bookId, ShelfEntry.Local(item).displayTitle)
+                prefs.recordBookOpen(item.location, bookId, ShelfEntry.Local(item).displayTitle, size)
                 File(item.location.id).parent?.let { id -> mosaicRevisions[id] = (mosaicRevisions[id] ?: 0) + 1 }
                 shelfOrderDirty = true
             }
@@ -982,7 +1014,7 @@ class InkActivity : Activity() {
                     })
                 }
             }
-            bookPositionAction(entry)
+            shelfPositionAction(entry)
         }
     }
 
@@ -1185,14 +1217,15 @@ class InkActivity : Activity() {
         rememberFolderScroll()
         val id = group?.id ?: requireNotNull(folder).id
         val sort = ShelfSort.LAST_OPENED
-        val opened = prefs.folderOpenTimes()
+        val localReading = localShelfReading()
+        val opened = localReading?.opened.orEmpty()
         val onlineOpened = weReadHistory.times(snapshot.account)
         val positions = prefs.shelfPositions(snapshot.account)
         val local = openFolderContents.takeIf { folder != null }
         val entries = buildList {
             (local as? FolderContents.Items)?.entries?.forEach { add(ShelfEntry.Local(it)) }
             group?.books.orEmpty().forEach { add(ShelfEntry.Online(it)) }
-        }.orderedOnShelf(sort, opened, onlineOpened, positions, directories = directoryOpenTimes)
+        }.orderedOnShelf(sort, opened, onlineOpened, positions, directories = localReading?.directories.orEmpty())
         val message = if (entries.isEmpty()) when (local) {
             FolderContents.PermissionRequired -> null
             FolderContents.Unavailable -> "无法读取此文件夹"
@@ -1245,18 +1278,11 @@ class InkActivity : Activity() {
     private fun reloadFolder() {
         if (!prefs.shelfSources.local) return
         val request = ++folderRequest
-        readFolder(null) { contents, directoryTimes ->
-            if (request != folderRequest || !prefs.shelfSources.local) return@readFolder
-            val orderChanged = directoryTimes != directoryOpenTimes
-            if (contents == folderContents && !orderChanged) return@readFolder
+        readFolder(null) { contents ->
+            if (request != folderRequest || !prefs.shelfSources.local || contents == folderContents) return@readFolder
             folderContents = contents
-            directoryOpenTimes = directoryTimes
             if (page == LauncherPage.SHELF) {
-                if (folderDialog == null) render() else {
-                    shelfOrderDirty = true
-                    if (orderChanged && folderTrail.isNotEmpty() && openFolderContents is FolderContents.Items &&
-                        folderDialog?.dialog?.isShowing == true) renderShelfFolder()
-                }
+                if (folderDialog == null) render() else shelfOrderDirty = true
             }
         }
     }
@@ -1275,7 +1301,7 @@ class InkActivity : Activity() {
         val shelfWidth = if (window == null) shelfContentWidth() else null
         val request = ++openFolderRequest
         selectingFolder = selecting
-        readFolder(location) { contents, _ ->
+        readFolder(location) { contents ->
             if (request != openFolderRequest) return@readFolder
             selectingFolder = false
             if (!resumed || page != LauncherPage.SHELF || folderDialog !== window ||
@@ -1293,22 +1319,19 @@ class InkActivity : Activity() {
         }
     }
 
-    private fun readFolder(location: FolderLocation?, deliver: (FolderContents, Map<String, Long>) -> Unit) {
+    private fun readFolder(location: FolderLocation?, deliver: (FolderContents) -> Unit) {
         val gate = when {
             Build.VERSION.SDK_INT > 28 -> FolderContents.Unsupported
             !hasBooksPermission() -> FolderContents.PermissionRequired
             else -> null
         }
         if (gate != null) {
-            deliver(gate, emptyMap())
+            deliver(gate)
             return
         }
         folderWorker.execute {
             val result = FolderAccess.contents(location)
-            val directoryTimes = if (location == null && result is FolderContents.Items) {
-                FolderAccess.directoryOpenTimes(prefs.folderOpenTimes())
-            } else emptyMap()
-            runOnUiThread { if (!isDestroyed) deliver(result, directoryTimes) }
+            runOnUiThread { if (!isDestroyed) deliver(result) }
         }
     }
 
@@ -1328,6 +1351,7 @@ class InkActivity : Activity() {
         when (requestCode) {
             READ_LOCAL_BOOKS -> if (granted) {
                 if (resumed && shelfQuery.isNotEmpty()) loadShelfMatches()
+                if (resumed && prefs.shelfSources.local) reloadLocalReading()
                 reloadFolder()
                 reloadOpenFolder()
             } else toast("可在应用权限中允许 Ginkgo 读取存储")
@@ -1503,10 +1527,10 @@ class InkActivity : Activity() {
         confirmOnLongPress(if (pinned) "取消置顶" else "置顶") { confirmPin(item) }
     }
 
-    private fun View.bookPositionAction(entry: ShelfEntry) {
-        if (page != LauncherPage.SHELF || entry.directory) return
+    private fun View.shelfPositionAction(entry: ShelfEntry) {
+        if (page != LauncherPage.SHELF) return
         val account = weRead.snapshot.account
-        confirmOnLongPress("调整书架排序") { showBookPosition(entry, account) }
+        confirmOnLongPress("调整书架排序") { showShelfPosition(entry, account) }
     }
 
     private fun View.confirmOnLongPress(label: String, confirm: () -> Unit) {
@@ -1514,13 +1538,13 @@ class InkActivity : Activity() {
         buttonRole(longAction = label)
     }
 
-    private fun showBookPosition(entry: ShelfEntry, account: String?) {
+    private fun showShelfPosition(entry: ShelfEntry, account: String?) {
         fun sameAccount() = entry is ShelfEntry.Local || (account != null && account == weRead.snapshot.account)
         if (editDialog?.isShowing == true || !sameAccount()) return
         showPositionOptions(entry.displayTitle, prefs.shelfPositions(account)[entry], allowSink = true) { position ->
             if (!sameAccount()) return@showPositionOptions
-            prefs.setBookPosition(entry, account, position)
-            if (entry is ShelfEntry.Local) File(entry.id).parent?.let { id ->
+            prefs.setShelfPosition(entry, account, position)
+            if (entry is ShelfEntry.Local && !entry.directory) File(entry.id).parent?.let { id ->
                 mosaicRevisions[id] = (mosaicRevisions[id] ?: 0) + 1
             }
             render(scrollY = body?.scrollY ?: 0)
@@ -1536,7 +1560,7 @@ class InkActivity : Activity() {
         val message = when (current) {
             ShelfPosition.PINNED -> "取消置顶后恢复默认排序。"
             ShelfPosition.SUNK -> "取消沉底后恢复默认排序。"
-            ShelfPosition.NORMAL -> if (allowSink) "置顶排在书架最前，沉底排在最后。" else "置顶后排在应用页最前。"
+            ShelfPosition.NORMAL -> if (allowSink) "置顶排在当前列表最前，沉底排在最后。" else "置顶后排在应用页最前。"
         }
         val buttons = horizontal()
         fun option(label: String, position: ShelfPosition) {

@@ -20,6 +20,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import com.locusable.ginkgo.shelf.READING_CALENDAR_WEEKS
 import com.locusable.ginkgo.shelf.ReadingCalendar
+import com.locusable.ginkgo.shelf.ReadingScale
 import com.locusable.ginkgo.ui.CAPTION_TEXT_SP
 import com.locusable.ginkgo.ui.INK
 import com.locusable.ginkgo.ui.LINE
@@ -36,23 +37,7 @@ import java.text.Collator
 import java.time.LocalDate
 import kotlin.math.ceil
 
-private val readingTones = intArrayOf(LINE, 0xFF989898.toInt(), 0xFF626262.toInt(), INK)
-
-private class ReadingScale(counts: List<Int>) {
-    private val upper = counts.filter { it > 0 }.sorted().let { active ->
-        val percentile90Index = active.lastIndex - active.size / 10
-        if (active.size < 10) 3 else active[percentile90Index].coerceAtLeast(3)
-    }
-    private val lightMax = upper / 3
-    private val mediumMax = (upper * 2L / 3).toInt()
-
-    fun level(count: Int) = when {
-        count == 0 -> 0
-        count <= lightMax -> 1
-        count <= mediumMax -> 2
-        else -> 3
-    }
-}
+private val readingTones = intArrayOf(LINE, 0xFFDEDEDE.toInt(), 0xFF707070.toInt(), INK)
 
 internal fun LinearLayout.showReadingCalendar(calendar: ReadingCalendar, showDay: (LocalDate) -> Unit) {
     gap(SECTION_GAP_DP)

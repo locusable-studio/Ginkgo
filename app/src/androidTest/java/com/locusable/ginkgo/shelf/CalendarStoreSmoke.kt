@@ -5,7 +5,11 @@ import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Bundle
+import com.locusable.ginkgo.settings.InkPreferences
 import com.locusable.ginkgo.settings.ShelfSources
+import com.locusable.ginkgo.shelf.local.FolderItem
+import com.locusable.ginkgo.shelf.local.FolderLocation
+import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import java.time.LocalDate
 import java.util.UUID
 
@@ -26,17 +30,65 @@ class CalendarStoreSmoke : Instrumentation() {
         }
         val name = prefix + "reading-calendar.db"
         val upgradeName = prefix + "v1.db"
+        val legacyName = prefix + "legacy.db"
         val result = runCatching {
             verifyStore(isolated, name)
             verifyUpgrade(isolated, upgradeName)
+            verifyLegacyRecency(isolated, legacyName)
+            verifyShelfFolderPositions(isolated)
+            verifyWeReadResetStore(isolated)
             com.locusable.ginkgo.ui.page.verifyShelfReturnState()
         }
         targetContext.deleteDatabase(name)
         targetContext.deleteDatabase(upgradeName)
-        for (name in listOf("folder_open_times", "folder_recency", "weread_open_times")) targetContext.deleteSharedPreferences(prefix + name)
+        targetContext.deleteDatabase(legacyName)
+        for (name in listOf("folder_open_times", "folder_recency", "weread_open_times", "ink")) targetContext.deleteSharedPreferences(prefix + name)
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
-            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "Calendar migration, reconciliation and recording passed.\n")
+            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "Calendar and shelf checks passed.\n")
         })
+    }
+
+    private fun verifyShelfFolderPositions(context: Context) {
+        val prefs = InkPreferences(context)
+        val folder = ShelfEntry.Local(FolderItem(FolderLocation("/Books/Sub", "Sub"), true, 0, 0))
+        val group = ShelfEntry.Online(WeReadEntry.Group("shared", "分组", emptyList()))
+        val book = ShelfEntry.Online(WeReadEntry.Book("shared", "书", 0, null, null))
+        prefs.setShelfPosition(folder, null, ShelfPosition.PINNED)
+        prefs.setShelfPosition(group, "A", ShelfPosition.SUNK)
+        val reopened = InkPreferences(context)
+        val positions = reopened.shelfPositions("A")
+        check(positions[folder] == ShelfPosition.PINNED && positions[group] == ShelfPosition.SUNK)
+        check(positions[book] == ShelfPosition.NORMAL && reopened.shelfPositions("B")[group] == ShelfPosition.NORMAL)
+        check(reopened.hiddenBooks("A") == HiddenBooks(emptySet(), emptySet()))
+        reopened.setShelfPosition(folder, null, ShelfPosition.SUNK)
+        check(reopened.shelfPositions(null)[folder] == ShelfPosition.SUNK)
+        reopened.setShelfPosition(folder, null, ShelfPosition.NORMAL)
+        reopened.setShelfPosition(group, "A", ShelfPosition.NORMAL)
+        check(reopened.shelfPositions("A").isDefault)
+    }
+
+    private fun verifyLegacyRecency(context: Context, name: String) {
+        val today = LocalDate.of(2026, 11, 25)
+        val path = "/Books/legacy.txt"
+        val unavailable = "/Books/unavailable.txt"
+        val at = 12345L
+        check(context.getSharedPreferences("folder_open_times", Context.MODE_PRIVATE).edit()
+            .putLong(path, at).putLong(unavailable, at).commit())
+        CalendarDatabase(context, name).use { db ->
+            val legacy = db.localReadingRecords()
+            check(legacy.legacy == mapOf(path to at, unavailable to at))
+            val book = CalendarBook("legacy", "Old book", path, size = 8)
+            val adoption = LegacyRecencyAdoption(listOf(LocalOpen(book, at)), setOf(path))
+            check(db.reconcileLocal(legacy, adoption, emptyList()))
+            check(db.localOpens().single { it.book.id == book.id } == LocalOpen(book, at))
+            check(db.localReadingRecords().legacy == mapOf(unavailable to at))
+            check(db.counts(BookOwner.local, today).sum() == 0)
+
+            val before = db.localReadingRecords()
+            db.record(BookOwner.local, book.copy(path = "/Books/moved.txt"), today.toEpochDay(), at + 1)
+            check(!db.reconcileLocal(before, LegacyRecencyAdoption(emptyList(), emptySet()), listOf(book.copy(visible = false))))
+            check(db.counts(BookOwner.local, today).last() == 1)
+        }
     }
 
     private fun verifyUpgrade(context: Context, name: String) {

@@ -94,7 +94,8 @@ internal class WeReadController private constructor(private val context: Context
                 readingAccount = saved.account
                 readings.forEach { (id, reading) -> readingCache.put(id, CachedReading(0L, 0L, reading, failed = false)) }
             }
-            setState(State.IDLE)
+            val pending = snapshot.pendingClearAccount
+            if (pending == null) setState(State.IDLE) else forgetPending(pending)
             val callbacks = loadedCallbacks.toList()
             loadedCallbacks.clear()
             callbacks.forEach { it() }
@@ -247,7 +248,7 @@ internal class WeReadController private constructor(private val context: Context
     }
 
     fun beginLogin() {
-        if (state != State.IDLE || snapshot.session != null || observers.isEmpty()) return
+        if (state != State.IDLE || snapshot.session != null || snapshot.pendingClearAccount != null || observers.isEmpty()) return
         val request = ++generation
         setState(State.STARTING_LOGIN)
         runTask({
@@ -281,25 +282,54 @@ internal class WeReadController private constructor(private val context: Context
 
     fun forget() {
         if (state != State.IDLE) return
+        snapshot.pendingClearAccount?.let { return forgetPending(it) }
+        val account = snapshot.account ?: return
         invalidateProfileRequest()
         forgetting = true
         setState(State.SAVING)
-        runTask({
-            store.clearProfile()
-            store.clearReadings()
-            store.save(WeReadSnapshot())
-            if (store.load().account != null) throw IOException()
-        }) { result ->
-            forgetting = false
-            forgetFailed = result.isFailure
-            if (result.isSuccess) {
-                WeReadCovers.get(context).clear()
-                openHistory.forget(snapshot.account)
-                snapshot = WeReadSnapshot()
+        runTask({ store.saveSignedOut(pendingClearAccount = account) }) { result ->
+            val pending = result.getOrNull()
+            if (pending == null) {
+                finishForgetting(false)
+            } else {
+                snapshot = pending
                 profile = null
+                forgetPending(account)
             }
-            setState(State.IDLE)
         }
+    }
+
+    private fun forgetPending(account: String) {
+        forgetting = true
+        setState(State.SAVING)
+        WeReadCovers.get(context).clear { cleared ->
+            if (!cleared) {
+                finishForgetting(false)
+                return@clear
+            }
+            openHistory.eraseCalendar(account) { erased ->
+                main.post {
+                    if (!erased) {
+                        finishForgetting(false)
+                        return@post
+                    }
+                    runTask({
+                        openHistory.eraseRecency(account)
+                        store.clearAccountCaches()
+                        store.saveSignedOut(pendingClearAccount = null)
+                    }) { result ->
+                        result.getOrNull()?.let { snapshot = it }
+                        finishForgetting(result.isSuccess)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun finishForgetting(success: Boolean) {
+        forgetting = false
+        forgetFailed = !success
+        setState(State.IDLE)
     }
 
     private fun poll(otp: String?) {

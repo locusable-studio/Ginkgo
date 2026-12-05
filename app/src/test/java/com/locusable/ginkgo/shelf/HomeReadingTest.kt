@@ -96,7 +96,7 @@ class HomeReadingTest {
         try {
             val file = File(root, "书.epub").apply { writeText("old") }
             val original = CalendarBook("old", "原书名", file.path, size = file.length())
-            fun changes(book: CalendarBook, readable: Boolean = true) = resolveLocalReading(listOf(LocalOpen(book, 1L)), emptySet(),
+            fun changes(book: CalendarBook, readable: Boolean = true) = resolveLocalReading(listOf(LocalOpen(book, 1L)),
                 bookFile = { file.takeIf { readable && it.isFile } }, readId = { it.readText() }) { visit ->
                 if (readable && file.isFile) visit(file, file.length())
                 readable
@@ -151,6 +151,22 @@ class HomeReadingTest {
         assertNull(calendar.indexAt(19, 2))
         assertNull(calendar.indexAt(0, 7))
         assertNull(calendar.indexAt(-1, 0))
+    }
+
+    @Test fun readingScaleKeepsSmallCountsDistinctWithoutEnoughHistory() {
+        val counts = (0..3).toList()
+        for (history in listOf(emptyList(), listOf(0, 0), listOf(1, 2, 1000))) {
+            assertEquals(counts, counts.map(ReadingScale(history)::level))
+        }
+    }
+
+    @Test fun readingScaleAdaptsWithoutRecoloringAtTheTenthActiveDay() {
+        val history = listOf(1, 2, 3, 4, 6, 7, 9, 9, 1000)
+        val counts = listOf(0, 1, 3, 4, 6, 7, 9, 1000)
+        val levels = listOf(0, 1, 1, 2, 2, 3, 3, 3)
+        assertEquals(levels, counts.map(ReadingScale(history)::level))
+        assertEquals(levels, counts.map(ReadingScale(history + 0 + 2)::level))
+        assertEquals(levels, counts.map(ReadingScale(history + List(10) { 9 } + 500)::level))
     }
 
     @Test fun matchingTitlesNeverBorrowAnotherBooksCover() {

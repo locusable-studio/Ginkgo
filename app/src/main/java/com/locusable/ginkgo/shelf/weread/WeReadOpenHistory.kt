@@ -3,6 +3,7 @@ package com.locusable.ginkgo.shelf.weread
 import android.content.Context
 import com.locusable.ginkgo.shelf.BookOwner
 import com.locusable.ginkgo.shelf.ReadingHistory
+import java.io.IOException
 
 /** Recency is separate from the calendar; never change the old preference file used for migration. */
 internal class WeReadOpenHistory(context: Context) {
@@ -35,10 +36,19 @@ internal class WeReadOpenHistory(context: Context) {
         edit.putBoolean("initialized", true).putString("account", account).putLong("book:$bookId", requestedAt).apply()
     }
 
-    fun clearRecency() = recent.edit().clear().putBoolean("initialized", true).apply()
+    private fun clearRecentEditor() = recent.edit().clear().putBoolean("initialized", true)
 
-    fun forget(account: String?) {
-        clearRecency()
-        if (account != null) calendar.submit { it.forgetWeRead(account) }
+    fun clearRecency() = clearRecentEditor().apply()
+
+    fun eraseRecency(account: String) {
+        val storedAccount = recent.getString("account", null)
+        if ((storedAccount == null || storedAccount == account) && !clearRecentEditor().commit()) throw IOException()
+    }
+
+    fun eraseCalendar(account: String, complete: (Boolean) -> Unit) {
+        calendar.submit(onFailure = { complete(false) }) {
+            it.forgetWeRead(account)
+            complete(true)
+        }
     }
 }
