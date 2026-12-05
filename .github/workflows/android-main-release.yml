@@ -1,7 +1,6 @@
 name: Android Build
 
 on:
-  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -17,43 +16,41 @@ concurrency:
   queue: max
 
 jobs:
-  authorize:
-    runs-on: ubuntu-24.04
-    permissions: {}
-    steps:
-      - name: Refuse releases outside main
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ]]; then
-            echo '::error::拒绝发布：只允许从 main 手动启动发布。请先合并 PR；功能分支和直接推送标签不能发布。'
-            exit 1
-          fi
-
   release:
-    needs: authorize
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: write
     steps:
-      - name: Check out the triggering commit
+      - name: Check out the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git init -q .
-          git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' \
-            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main
-          if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
-            echo '::error::拒绝发布：main 已更新，请从最新的 main 重新运行。'
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::发布标签必须为 vX.Y.Z。'
             exit 1
           fi
-          git checkout -q --detach "$GITHUB_SHA"
+          git init -q .
+          git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' \
+            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF"
+          commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if [[ "$commit" != "$GITHUB_SHA" && "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
+            echo '::error::标签已改变，拒绝发布。'
+            exit 1
+          fi
+          git checkout -q --detach "$commit"
       - name: Check version metadata
         run: |
           version=$(sed -nE 's/^[[:space:]]*versionName = "([0-9.]+)"$/\1/p' app/build.gradle.kts)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag=${GITHUB_REF#refs/tags/}
+          if [[ "$tag" != "v$version" ]]; then
+            echo '::error::发布标签与应用版本不一致。'
+            exit 1
+          fi
           grep -Fq ">$version</text>" assets/badges/version.svg
-          test -s ".github/release-notes/v$version.md"
-          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
+          test -s ".github/release-notes/$tag.md"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Run unit tests and validate the release build
         env:
           SDK_PLATFORM: android-37.0
@@ -117,6 +114,5 @@ jobs:
         run: |
           tag="$RELEASE_TAG"
           version=${tag#v}
-          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
           gh release create "$tag" "dist/Ginkgo-$version.apk" dist/update.json --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Ginkgo $version" --notes-file ".github/release-notes/$tag.md"

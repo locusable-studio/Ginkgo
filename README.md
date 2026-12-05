@@ -48,9 +48,9 @@ Ginkgo 是为初代小米多看电纸书（Android 8.1）设计的墨水屏桌�
 
 ## 维护者发布规则
 
-**禁止从功能分支发 Release。** 先通过 PR 合入 `main`，再到 GitHub Actions 的 **Android Build → Run workflow** 选择 `main`。不要在功能分支打发布标签，也不要手动创建 Release。非 `main` 的运行以及直接推送 `v*` 标签都会被新版工作流明确拒绝，不构建、不签名、不发布。
+发布前先通过 PR 合入版本号、徽章和对应的中文日志，再给要发布的提交打 `vX.Y.Z` 标签并推送。GitHub Actions 的 **Android Build** 由版本标签触发，构建的是标签指向的提交，不检查该提交属于哪个分支。
 
-版本号、徽章和该版本的中文日志必须先进入 `main`。工作流验证并签名 APK 后，才在此次构建的 `main` 提交上创建版本标签，发布 APK 与 `update.json`；已存在的标签不会被覆盖。
+标签必须与应用版本一致。工作流通过测试并验证 APK 签名后，使用该标签的日志发布 APK 和 `update.json`。不要手动创建 Release 或移动已推送的标签；构建失败时，在 Actions 中重跑失败的任务。
 
 ## 许可证
 
