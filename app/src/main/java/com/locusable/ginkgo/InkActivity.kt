@@ -1411,6 +1411,12 @@ class InkActivity : Activity() {
             dialog.setContentView(paperDialogPanel().apply {
                 addView(PaperDialogHeader(this@InkActivity, "微信读书登录", "关闭登录", ::dismiss))
                 gap(12)
+                addView(label("微信读书同步为非官方实现，可能失效或触发账号风控。请谨慎扫码。", LABEL_TEXT_SP).apply {
+                    background = paperShape(LINE)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    setLineSpacing(dp(2).toFloat(), 1f)
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                gap(12)
                 addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, dp(264), 1f))
                 addView(confirm, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
                     topMargin = dp(12)
