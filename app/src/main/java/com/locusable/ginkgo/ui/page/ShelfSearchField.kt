@@ -29,7 +29,7 @@ internal fun LinearLayout.shelfSearchEntry(query: String, filter: (String) -> Un
         setSingleLine()
         inputType = InputType.TYPE_CLASS_TEXT
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        hint = "搜索书架"
+        hint = "输入书名，按键盘搜索键"
         filters = arrayOf(InputFilter.LengthFilter(512))
         setText(query)
         setSelection(length())

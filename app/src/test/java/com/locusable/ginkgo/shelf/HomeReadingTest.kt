@@ -5,6 +5,7 @@ import com.locusable.ginkgo.shelf.local.FolderItem
 import com.locusable.ginkgo.shelf.local.FolderLocation
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.shelf.weread.WeReadShelf
+import com.locusable.ginkgo.shelf.weread.WeReadSnapshot
 import java.io.File
 import java.nio.file.Files
 import java.time.LocalDate
@@ -175,6 +176,27 @@ class HomeReadingTest {
             BookOwner.local to CalendarBook("id-2", "同名书", null), BookOwner.local to CalendarBook("id-3", null, null)), 4)
         assertEquals(DayBooks(listOf(DayBook("同名书", entry), DayBook("同名书", null), null), 4),
             day.details { _, book -> entry.takeIf { book.id == "id-1" } })
+    }
+
+    @Test fun dayBookTapUsesTheCurrentAccountsBookByIdNotTitle() {
+        val record = DayBook("旧书名", ShelfEntry.Online(onlineBook))
+        val updated = onlineBook.copy(name = "新书名")
+        val other = onlineBook.copy(id = "other", name = record.title)
+        val shelf = WeReadShelf(listOf(other, updated), null)
+        val current = WeReadSnapshot("A", null, shelf)
+        val both = ShelfSources(true, true)
+        assertEquals(ShelfEntry.Online(updated), record.openTarget("A", current, both))
+        assertNull(record.openTarget("B", current, both))
+        assertNull(record.openTarget("A", current, ShelfSources(true, false)))
+        assertNull(record.openTarget("A", WeReadSnapshot("A", null, WeReadShelf(listOf(other), null)), both))
+        assertNull(DayBook(record.title, null).openTarget("A", current, both))
+    }
+
+    @Test fun localDayBookPassesItsVerifiedIdentityToTheShelfOpenFlow() {
+        val verified = ShelfEntry.Local(localBook.copy(bookId = "original"))
+        val record = DayBook("旧书名", verified)
+        assertEquals(verified, record.openTarget(null, WeReadSnapshot(), ShelfSources(true, false)))
+        assertNull(record.openTarget(null, WeReadSnapshot(), ShelfSources(false, true)))
     }
 
     private fun counts(last: Int) = List(135) { if (it == 134) last else 0 }

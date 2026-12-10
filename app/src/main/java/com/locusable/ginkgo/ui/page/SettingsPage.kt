@@ -1,6 +1,7 @@
 package com.locusable.ginkgo.ui.page
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.ColorFilter
 import android.text.TextUtils
 import android.view.Gravity
@@ -15,7 +16,6 @@ import com.locusable.ginkgo.launcher.LauncherPage
 import com.locusable.ginkgo.settings.InkPreferences
 import com.locusable.ginkgo.shelf.weread.WeReadWeb
 import com.locusable.ginkgo.ui.ACTION_HEIGHT_DP
-import com.locusable.ginkgo.ui.DISABLED_INK
 import com.locusable.ginkgo.ui.INK
 import com.locusable.ginkgo.ui.InkGlyph
 import com.locusable.ginkgo.ui.PaperRow
@@ -24,6 +24,7 @@ import com.locusable.ginkgo.ui.action
 import com.locusable.ginkgo.ui.buttonRole
 import com.locusable.ginkgo.ui.dp
 import com.locusable.ginkgo.ui.gap
+import com.locusable.ginkgo.ui.notice
 import com.locusable.ginkgo.ui.pressBackground
 import com.locusable.ginkgo.ui.section
 import com.locusable.ginkgo.ui.tileRows
@@ -74,9 +75,8 @@ internal class SettingsPage(
     fun focusUpdate(root: View) { root.findViewWithTag<View>(updateTag)?.requestFocus() }
 
     fun render(content: LinearLayout, controller: WeReadController) = with(content) {
-        section("显示页面", "")
+        section("显示页面", "首页、设置始终显示")
         tileRows(listOf(
-            toggle(LauncherPage.HOME.title, checked = true),
             toggle(LauncherPage.APPS.title, prefs.showAppsTab) {
                 prefs.showAppsTab = it
                 onTabsChanged()
@@ -89,8 +89,7 @@ internal class SettingsPage(
                 prefs.showAboutTab = it
                 onTabsChanged()
             },
-            toggle(LauncherPage.SETTINGS.title, checked = true),
-        ), columns = 2, rowGap = 0) { it }
+        ), columns = 3, rowGap = 0) { it }
 
         gap(SETTINGS_SECTION_GAP_DP)
         section("书架来源", "")
@@ -109,6 +108,10 @@ internal class SettingsPage(
         section("工具", "")
         actionRow("导出书架壁纸", InkGlyph.Kind.WALLPAPER, open = exportWallpaper)
         actionRow("检查更新", InkGlyph.Kind.REFRESH, tag = updateTag, open = checkUpdate)
+
+        gap(SETTINGS_SECTION_GAP_DP)
+        section("操作提示", "")
+        notice("书架：长按书或文件夹，可置顶或沉底。\n应用：长按图标，可置顶。")
     }
 
     fun updateAccount(root: View, controller: WeReadController) {
@@ -150,29 +153,23 @@ internal class SettingsPage(
         }
     }
 
-    private fun toggle(name: String, checked: Boolean, onToggle: ((Boolean) -> Unit)? = null) = CheckBox(context).apply {
-        val enabled = onToggle != null
-        val tone = if (enabled) INK else DISABLED_INK
-        val mark = buttonDrawable?.mutate()?.apply { setTint(tone) }
-        setButtonDrawable(null)
-        setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, mark, null)
-        compoundDrawablePadding = context.dp(12)
+    private fun toggle(name: String, checked: Boolean, onToggle: (Boolean) -> Unit) = CheckBox(context).apply {
+        buttonTintList = ColorStateList.valueOf(INK)
         text = name
         textSize = ROW_TEXT_SP
-        setTextColor(tone)
+        setTextColor(INK)
         setAllCaps(false)
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
         minimumHeight = context.dp(ACTION_HEIGHT_DP)
-        background = if (enabled) context.pressBackground() else null
+        background = context.pressBackground()
         backgroundTintList = null
         defaultFocusHighlightEnabled = false
         setPaddingRelative(context.dp(4), context.dp(6), context.dp(4), context.dp(6))
-        isEnabled = enabled
         isChecked = checked
         jumpDrawablesToCurrentState()
-        if (onToggle != null) setOnCheckedChangeListener { _, value ->
+        setOnCheckedChangeListener { _, value ->
             jumpDrawablesToCurrentState()
             onToggle(value)
         }
