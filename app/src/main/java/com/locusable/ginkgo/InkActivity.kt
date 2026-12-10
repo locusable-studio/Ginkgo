@@ -58,6 +58,7 @@ import com.locusable.ginkgo.shelf.local.FolderLocation
 import com.locusable.ginkgo.shelf.canKeepShelfDraft
 import com.locusable.ginkgo.shelf.matchingLocalBooks
 import com.locusable.ginkgo.shelf.matchesDayRequest
+import com.locusable.ginkgo.shelf.openTarget
 import com.locusable.ginkgo.shelf.orderedOnShelf
 import com.locusable.ginkgo.shelf.weread.WeReadBookLink
 import com.locusable.ginkgo.shelf.weread.WeReadController
@@ -66,6 +67,7 @@ import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.shelf.weread.WeReadOpenHistory
 import com.locusable.ginkgo.shelf.weread.WeReadSnapshot
 import com.locusable.ginkgo.ui.ACTION_HEIGHT_DP
+import com.locusable.ginkgo.ui.CAPTION_TEXT_SP
 import com.locusable.ginkgo.ui.ACTION_TEXT_SP
 import com.locusable.ginkgo.ui.HEADING_GAP_DP
 import com.locusable.ginkgo.ui.INK
@@ -256,7 +258,8 @@ class InkActivity : Activity() {
         }
         loginDialog?.render()
     }
-    private var pendingBook: FolderItem? = null
+    private class LocalOpenRequest(val item: FolderItem, val origin: Dialog?)
+    private var pendingBook: LocalOpenRequest? = null
     private var shelfOrderDirty = false
     private val mosaicRevisions = mutableMapOf<String, Int>()
     private var editDialog: Dialog? = null
@@ -706,10 +709,25 @@ class InkActivity : Activity() {
                     return@booksOnDay
                 }
                 val list = window.showDayBooks(books) { book, targets ->
+                    val open: (() -> Unit)? = if (book.entry == null) null else ({
+                        val target = book.openTarget(account, weRead.snapshot, prefs.shelfSources)
+                        if (target != null) openShelfEntry(target, origin = dialog) else {
+                            toast("这本书暂时无法打开")
+                            refreshDay()
+                        }
+                    })
                     coverTile(book.title, directory = false, online = book.entry is ShelfEntry.Online,
                         position = ShelfPosition.NORMAL, rootShelf = false, progress = null, bind = { art ->
                             book.entry?.let { bindBookCover(it, art, targets.local, targets.online) }
-                        }, open = null)
+                        }, open = open).apply {
+                        if (open != null) buttonRole() else {
+                            val status = "暂不可打开"
+                            contentDescription = "$contentDescription，$status"
+                            addView(label(status, CAPTION_TEXT_SP, tone = SOFT_INK).apply {
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            })
+                        }
+                    }
                 } ?: return@booksOnDay
                 listOnScreen = list
                 position?.let(list::restoreTileScroll)
@@ -729,6 +747,7 @@ class InkActivity : Activity() {
         refreshDay()
         dialog.setOnDismissListener {
             load?.cancel(true)
+            if (pendingBook?.origin === dialog) pendingBook = null
             if (dayDialog === dialog) {
                 refreshDayDialog = null
                 dayDialog = null
@@ -902,6 +921,7 @@ class InkActivity : Activity() {
     }
 
     private fun openWeReadBook(book: WeReadEntry.Book) {
+        pendingBook = null
         val requestedAt = System.currentTimeMillis()
         if (!tryStart(WeReadBookLink.intent(book.id))) {
             val fallback = WeReadBookLink.fallback(book.readerLink)
@@ -916,13 +936,14 @@ class InkActivity : Activity() {
         shelfOrderDirty = true
     }
 
-    private fun openShelfEntry(entry: ShelfEntry) {
+    private fun openShelfEntry(entry: ShelfEntry, origin: Dialog? = null) {
+        if (origin != null && !origin.isShowing) return
         if (!entry.directory) {
             restoredFolder = null
             cancelFolderRead()
         }
         when (entry) {
-            is ShelfEntry.Local -> openFolderItem(entry.item)
+            is ShelfEntry.Local -> openFolderItem(entry.item, origin)
             is ShelfEntry.Online -> when (val item = entry.entry) {
                 is WeReadEntry.Book -> openWeReadBook(item)
                 is WeReadEntry.Group -> openShelfGroup(item.id)
@@ -930,23 +951,25 @@ class InkActivity : Activity() {
         }
     }
 
-    private fun openFolderItem(item: FolderItem) {
+    private fun openFolderItem(item: FolderItem, origin: Dialog?) {
         if (item.isDirectory) {
             navigateFolder(folderTrail + item.location)
             return
         }
-        if (pendingBook != null) return
-        pendingBook = item
+        if (pendingBook?.let { it.item == item && it.origin === origin } == true) return
+        val request = LocalOpenRequest(item, origin)
+        pendingBook = request
         folderWorker.execute {
             val file = FolderAccess.book(item.location)
             val size = file?.length() ?: 0L
             val bookId = file?.let(DuokanBookLink::idFor)?.takeIf { file.length() == size }
             runOnUiThread {
-                if (isDestroyed || pendingBook !== item) return@runOnUiThread
+                if (isDestroyed || pendingBook !== request) return@runOnUiThread
                 pendingBook = null
+                if (origin != null && !origin.isShowing) return@runOnUiThread
                 if (item.bookId != null && bookId != item.bookId) {
                     toast("这本书已移动或更换")
-                    reloadHomeReading()
+                    reloadLocalReading()
                     return@runOnUiThread
                 }
                 if (bookId == null) {
@@ -1547,7 +1570,7 @@ class InkActivity : Activity() {
     private fun showShelfPosition(entry: ShelfEntry, account: String?) {
         fun sameAccount() = entry is ShelfEntry.Local || (account != null && account == weRead.snapshot.account)
         if (editDialog?.isShowing == true || !sameAccount()) return
-        showPositionOptions(entry.displayTitle, prefs.shelfPositions(account)[entry], allowSink = true) { position ->
+        showPositionOptions(entry.displayTitle, prefs.shelfPositions(account)[entry], shelfEntry = entry) { position ->
             if (!sameAccount()) return@showPositionOptions
             prefs.setShelfPosition(entry, account, position)
             if (entry is ShelfEntry.Local && !entry.directory) File(entry.id).parent?.let { id ->
@@ -1561,12 +1584,16 @@ class InkActivity : Activity() {
         }
     }
 
-    private fun showPositionOptions(name: String, current: ShelfPosition, allowSink: Boolean, select: (ShelfPosition) -> Unit) {
+    private fun showPositionOptions(name: String, current: ShelfPosition, shelfEntry: ShelfEntry?, select: (ShelfPosition) -> Unit) {
         lateinit var dialog: Dialog
         val message = when (current) {
             ShelfPosition.PINNED -> "取消置顶后恢复默认排序。"
             ShelfPosition.SUNK -> "取消沉底后恢复默认排序。"
-            ShelfPosition.NORMAL -> if (allowSink) "置顶排在当前列表最前，沉底排在最后。" else "置顶后排在应用页最前。"
+            ShelfPosition.NORMAL -> when {
+                shelfEntry == null -> "置顶后排在应用页最前。"
+                shelfEntry.directory -> "置顶排在当前列表最前，沉底排在最后。"
+                else -> "置顶排在当前列表最前。沉底排在最后，仍可打开，但不再出现在「继续阅读」和书架壁纸中。"
+            }
         }
         val buttons = horizontal()
         fun option(label: String, position: ShelfPosition) {
@@ -1582,7 +1609,7 @@ class InkActivity : Activity() {
             ShelfPosition.SUNK -> option("取消沉底", ShelfPosition.NORMAL)
             ShelfPosition.NORMAL -> {
                 option("置顶", ShelfPosition.PINNED)
-                if (allowSink) option("沉底", ShelfPosition.SUNK)
+                if (shelfEntry != null) option("沉底", ShelfPosition.SUNK)
             }
         }
         dialog = showPaperDialog(name, message, extraContent = buttons, closeLabel = "关闭排序选项")
@@ -1596,7 +1623,7 @@ class InkActivity : Activity() {
     private fun confirmPin(item: AppEntry) {
         if (editDialog?.isShowing == true) return
         val current = if (item.key in prefs.pinned()) ShelfPosition.PINNED else ShelfPosition.NORMAL
-        showPositionOptions(item.label, current, allowSink = false) { position ->
+        showPositionOptions(item.label, current, shelfEntry = null) { position ->
             val pins = prefs.pinned() - item.key
             val pin = position == ShelfPosition.PINNED
             prefs.savePins(if (pin) listOf(item.key) + pins else pins)

@@ -25,6 +25,15 @@ import java.util.concurrent.Future
 internal data class HomeReadingModel(val featured: ShelfEntry?, val calendar: ReadingCalendar)
 internal data class HomeReadingSource<T>(val books: List<T>, val opened: Map<String, Long>, val dailyCounts: List<Int>?)
 internal data class DayBook(val title: String, val entry: ShelfEntry?)
+// The dialog can outlive a shelf sync. Resolve by identity, never by the displayed historical title.
+internal fun DayBook.openTarget(account: String?, current: WeReadSnapshot, sources: ShelfSources): ShelfEntry? = when (val book = entry) {
+    is ShelfEntry.Local -> book.takeIf { sources.local }
+    is ShelfEntry.Online -> if (sources.weRead && account != null && current.account == account) {
+        current.shelf?.books?.firstOrNull { it.id == book.id }?.let(ShelfEntry::Online)
+    } else null
+    null -> null
+}
+
 internal data class DayBooks(val books: List<DayBook?>, val recordedCount: Int)
 
 internal fun WeReadSnapshot.matchesDayRequest(current: WeReadSnapshot, sources: ShelfSources, currentSources: ShelfSources) =
