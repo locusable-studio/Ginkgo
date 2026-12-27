@@ -24,7 +24,6 @@ import com.locusable.ginkgo.ui.SOFT_INK
 import com.locusable.ginkgo.ui.label
 import com.locusable.ginkgo.ui.PaperDialogHeader
 import com.locusable.ginkgo.ui.PaperRow
-import com.locusable.ginkgo.ui.TILE_COLUMN_GAP_DP
 import com.locusable.ginkgo.ui.TILE_ROW_GAP
 import com.locusable.ginkgo.ui.action
 import com.locusable.ginkgo.ui.addTileCells
@@ -41,15 +40,13 @@ import com.locusable.ginkgo.ui.rule
 
 private const val SHELF_COLUMNS = 4
 internal const val FOLDER_COLUMNS = 3
-private const val SHELF_COLUMN_GAP_DP = 14
-// 758 × 1024 at 213 dpi leaves 792 px below the search row and above navigation.
-private const val SHELF_ROW_HEIGHT_DP = 198
-internal const val FOLDER_ROW_HEIGHT_DP = 214
+internal const val SHELF_COLUMN_GAP_DP = 14
+internal const val FOLDER_ROW_HEIGHT_DP = 257
 
 private fun LinearLayout.shelfFolderWidth(shelfWidth: Int): Int {
-    val gap = context.dp(TILE_COLUMN_GAP_DP)
-    val shelfTilesWidth = shelfWidth - (SHELF_COLUMNS - 1) * gap
-    return paddingLeft + paddingRight + shelfTilesWidth * FOLDER_COLUMNS / SHELF_COLUMNS + (FOLDER_COLUMNS - 1) * gap
+    val gap = context.dp(SHELF_COLUMN_GAP_DP)
+    val coverWidth = (shelfWidth - (SHELF_COLUMNS - 1) * gap) / SHELF_COLUMNS
+    return paddingLeft + paddingRight + coverWidth * FOLDER_COLUMNS + (FOLDER_COLUMNS - 1) * gap
 }
 
 internal data class ShelfPageModel(
@@ -116,7 +113,6 @@ internal fun LinearLayout.showShelf(
     }
     val root = !model.inFolder
     val columns = if (root) SHELF_COLUMNS else FOLDER_COLUMNS
-    val columnGap = if (root) SHELF_COLUMN_GAP_DP else TILE_COLUMN_GAP_DP
     return context.paperTileList().apply {
         if (model.permissionRequired) {
             addHeaderView(context.column().apply {
@@ -125,9 +121,9 @@ internal fun LinearLayout.showShelf(
             }, null, true)
         }
         showTileRows(model.entries, columns, anchorKey = ::shelfAnchorKey,
-            rowHeightDp = if (root) SHELF_ROW_HEIGHT_DP else FOLDER_ROW_HEIGHT_DP) { row, entries ->
+            rowHeightDp = if (root) null else FOLDER_ROW_HEIGHT_DP) { row, entries ->
             val covers = ShelfRowCovers()
-            row.addTileCells(entries, columns, fixedHeight = false, columnGapDp = columnGap) { tile(it, covers) }
+            row.addTileCells(entries, columns, fixedHeight = false, columnGapDp = SHELF_COLUMN_GAP_DP) { tile(it, covers) }
             row.tag = covers
         }
     }
@@ -149,7 +145,10 @@ private fun LinearLayout.showPermissionAction(requestPermission: () -> Unit) {
 internal class ShelfFolderWindow(activity: Activity, shelfWidth: Int, goBack: (() -> Unit)? = null) {
     val dialog = activity.paperDialog()
     val content = activity.column()
-    private val panel = activity.paperDialogPanel(maxHeight = activity.dp(540))
+    // Two full rows, the title bar and the insets fit between the search field and the footer.
+    private val panel = activity.paperDialogPanel(maxHeight = activity.dp(605)).apply {
+        setPadding(paddingLeft, activity.dp(12), paddingRight, activity.dp(12))
+    }
     private val width = panel.shelfFolderWidth(shelfWidth)
     private val header = PaperDialogHeader(activity, "", "关闭文件夹，返回书架", dialog::dismiss)
     private val count = activity.label("", LABEL_TEXT_SP, tone = SOFT_INK).apply {
@@ -169,9 +168,9 @@ internal class ShelfFolderWindow(activity: Activity, shelfWidth: Int, goBack: ((
         header.addView(count, 1, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = activity.dp(8) })
         back?.let(header::addBackButton)
         panel.addView(header)
-        panel.gap(8)
+        panel.gap(6)
         panel.rule()
-        panel.gap(14)
+        panel.gap(12)
         panel.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         dialog.setContentView(panel)
     }

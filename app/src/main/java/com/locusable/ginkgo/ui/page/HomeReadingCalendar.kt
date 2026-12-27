@@ -70,7 +70,7 @@ internal fun ShelfFolderWindow.showDayBooks(
     return content.context.paperTileList().apply {
         showTileRows(known, FOLDER_COLUMNS, rowHeightDp = FOLDER_ROW_HEIGHT_DP) { row, entries ->
             val covers = ShelfRowCovers()
-            row.addTileCells(entries, FOLDER_COLUMNS, fixedHeight = false) { tile(it, covers) }
+            row.addTileCells(entries, FOLDER_COLUMNS, fixedHeight = false, columnGapDp = SHELF_COLUMN_GAP_DP) { tile(it, covers) }
             row.tag = covers
         }
         content.addView(this, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))

@@ -24,9 +24,9 @@ internal fun LinearLayout.showAbout(installedVersion: String) = with(context) {
         addView(View(context), LinearLayout.LayoutParams(1, dp(minimumDp), share))
     }
 
-    fun imprintLabel(resource: Int) = label(getString(resource), 11f, tone = SOFT_INK).apply {
+    fun imprintLabel(resource: Int) = label(getString(resource), CAPTION_TEXT_SP, tone = SOFT_INK).apply {
         gravity = Gravity.CENTER
-        letterSpacing = 0.18f
+        letterSpacing = 0.10f
     }
 
     whitespace(32, 1f)
@@ -40,8 +40,8 @@ internal fun LinearLayout.showAbout(installedVersion: String) = with(context) {
     addView(label(getString(R.string.about_description), ACTION_TEXT_SP, tone = SOFT_INK).apply {
         gravity = Gravity.CENTER
     }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    gap(43)
-    addView(paperRule(LINE), LinearLayout.LayoutParams(dp(68), dp(1)))
+    gap(36)
+    addView(paperRule(LINE), LinearLayout.LayoutParams(dp(86), dp(1)))
     gap(14)
     addView(imprintLabel(R.string.about_credit), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     gap(2)
@@ -52,7 +52,7 @@ internal fun LinearLayout.showAbout(installedVersion: String) = with(context) {
     addView(horizontal().apply {
         setBaselineAligned(true)
         addView(imprintLabel(R.string.about_version))
-        addView(label(installedVersion, CAPTION_TEXT_SP, face = Typeface.MONOSPACE, tone = SOFT_INK),
+        addView(label(installedVersion, 14f, face = Typeface.MONOSPACE, tone = SOFT_INK),
             LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
     }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     whitespace(48, 1f)

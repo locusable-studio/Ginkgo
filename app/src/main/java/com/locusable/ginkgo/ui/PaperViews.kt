@@ -1,9 +1,11 @@
 package com.locusable.ginkgo.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.text.Layout
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -36,13 +38,22 @@ internal fun Context.label(value: String, size: Float, face: Typeface = Typeface
     gravity = Gravity.CENTER_VERTICAL or Gravity.START
 }
 
+internal fun coverHeight(widthPx: Int) = (widthPx * 3 + 1) / 2
+
+// SDK 37 names the API 29 LineBreaker constant in its annotation. Layout exposes the same value on API 27.
+@SuppressLint("WrongConstant")
+internal fun TextView.balanceLines() {
+    breakStrategy = Layout.BREAK_STRATEGY_BALANCED
+}
+
 internal fun LinearLayout.addBookTitle(name: String, size: Float, directory: Boolean = false, featured: Boolean = false) {
     val face = if (directory || featured) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
     fun line(value: String, lines: Int) {
         addView(context.label(value, size, face).apply {
-            gravity = if (featured) Gravity.START else Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.START
             includeFontPadding = false
             maxLines = lines
+            balanceLines()
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -92,11 +103,11 @@ internal fun LinearLayout.title(text: String, accessory: View? = null, leading: 
 
 internal fun LinearLayout.section(left: String, right: String = "") {
     addView(context.horizontal().apply {
-        addView(context.label(left, ROW_TEXT_SP, face = Typeface.DEFAULT_BOLD))
+        addView(context.label(left, 17f, face = Typeface.DEFAULT_BOLD))
         addView(context.paperRule(LINE), LinearLayout.LayoutParams(0, context.dp(1), 1f).apply {
             marginStart = context.dp(12)
         })
-        if (right.isNotEmpty()) addView(context.label(right, 13f, tone = SOFT_INK),
+        if (right.isNotEmpty()) addView(context.label(right, LABEL_TEXT_SP, tone = SOFT_INK),
             LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT).apply { marginStart = context.dp(12) })
     }, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(36)))
 }
