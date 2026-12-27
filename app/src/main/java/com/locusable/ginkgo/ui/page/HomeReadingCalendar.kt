@@ -41,7 +41,8 @@ private val readingTones = intArrayOf(LINE, 0xFFDEDEDE.toInt(), 0xFF707070.toInt
 
 internal fun LinearLayout.showReadingCalendar(calendar: ReadingCalendar, showDay: (LocalDate) -> Unit) {
     gap(SECTION_GAP_DP)
-    section("阅读记录", "")
+    section("阅读记录")
+    gap(8)
     addView(ReadingCalendarView(context, calendar, showDay), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 }
 
@@ -59,6 +60,7 @@ internal fun ShelfFolderWindow.showDayBooks(
 ): ListView? {
     content.removeAllViews()
     val known = day.books.filterNotNull().sortedWith(compareBy(Collator.getInstance()) { it.title })
+    showItemCount(day.books.size)
     val missing = day.books.size - known.size
     if (day.books.isEmpty()) {
         content.notice(if (day.recordedCount == 0) "当天没有打开过书。" else "当天有打开记录，但当前没有可显示的书。")
@@ -66,7 +68,7 @@ internal fun ShelfFolderWindow.showDayBooks(
     if (missing > 0) content.notice("有 ${missing} 本旧记录未保存书名。")
     if (known.isEmpty()) return null
     return content.context.paperTileList().apply {
-        showTileRows(known, FOLDER_COLUMNS) { row, entries ->
+        showTileRows(known, FOLDER_COLUMNS, rowHeightDp = FOLDER_ROW_HEIGHT_DP) { row, entries ->
             val covers = ShelfRowCovers()
             row.addTileCells(entries, FOLDER_COLUMNS, fixedHeight = false) { tile(it, covers) }
             row.tag = covers
@@ -203,6 +205,15 @@ private class ReadingCalendarView(context: Context, private val calendar: Readin
             paint.strokeWidth = stroke
             val inset = if (count == 0) stroke / 2 else 0f
             canvas.drawRoundRect(x + inset, y + inset, x + size - inset, y + cellHeight - inset, radius, radius, paint)
+            if (index == calendar.counts.lastIndex) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = stroke * 2
+                paint.color = android.graphics.Color.WHITE
+                val border = stroke * 3
+                canvas.drawRoundRect(x + border, y + border, x + size - border, y + cellHeight - border, radius, radius, paint)
+                paint.color = INK
+                canvas.drawRoundRect(x + stroke, y + stroke, x + size - stroke, y + cellHeight - stroke, radius, radius, paint)
+            }
             if (index == selected && hasFocus() && !isInTouchMode) {
                 paint.color = INK
                 paint.style = Paint.Style.STROKE

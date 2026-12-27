@@ -23,6 +23,16 @@ class ShelfSearchTest {
         assertEquals(emptyList<FolderItem>(), matches("地图"))
     }
 
+    @Test fun matchingKeepsLiteralSymbolsAndIgnoresVolumeSeparators() {
+        val book = item("Books/远行手札 - 第02卷.epub")
+        fun search(term: String) = matchingLocalBooks(term) { FolderContents.Items(listOf(book)) }.map { it.item }
+        assertEquals(listOf(book), search("远行手札第02卷"))
+        assertEquals(listOf(book), search("远行手札　—　第02卷"))
+        assertEquals(listOf(book), search("-"))
+        assertEquals(emptyList<FolderItem>(), search("—"))
+        assertEquals(false, ShelfTitleQuery("C++").matches("C语言"))
+    }
+
     @Test fun editingTheDraftDoesNotReplaceTheFieldOnRefresh() {
         assertEquals(true, canKeepShelfDraft("白塔", "白塔", StringBuilder("白塔以")))
         assertEquals(true, canKeepShelfDraft("白塔", "", StringBuilder()))
@@ -32,5 +42,16 @@ class ShelfSearchTest {
 
     @Test fun emptyFilterDoesNotScan() {
         assertEquals(emptyList<ShelfEntry>(), matchingLocalBooks("  ") { error("Unexpected scan") })
+    }
+
+    @Test fun folderPreviewKeepsNameOrderForTiesRegardlessOfFilesystemOrder() {
+        val a = item("Books/A.epub")
+        val b = item("Books/B.epub")
+        val c = item("Books/C.epub")
+        val books = listOf(c, b, a)
+        val opened = mapOf(c.location.id to 10L, b.location.id to 10L)
+        assertEquals(listOf(a, b, c), books.orderedBy(ShelfSort.NAME, opened))
+        assertEquals(listOf(a, b, c), books.orderedBy(ShelfSort.LAST_OPENED, emptyMap()))
+        assertEquals(listOf(b, c, a), books.orderedBy(ShelfSort.LAST_OPENED, opened))
     }
 }

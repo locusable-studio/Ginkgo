@@ -10,9 +10,9 @@ import android.view.View
 import android.widget.Button
 
 internal const val INK = 0xFF171717.toInt()
-internal const val SOFT_INK = 0xFF555555.toInt()
+internal const val SOFT_INK = 0xFF484848.toInt()
 internal const val DISABLED_INK = 0xFF888888.toInt()
-internal const val LINE = 0xFFB0B0B0.toInt()
+internal const val LINE = 0xFF9A9A9A.toInt()
 internal const val PRESS_FILL = 0xFFF2F2F2.toInt()
 internal const val PAGE_INSET_DP = 24
 internal const val PAGE_TOP_DP = 12

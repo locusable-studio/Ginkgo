@@ -6,16 +6,17 @@ import android.os.Looper
 import android.os.SystemClock
 import com.locusable.ginkgo.settings.InkPreferences
 import com.locusable.ginkgo.settings.ShelfSources
+import com.locusable.ginkgo.shelf.local.BookFileStamp
 import com.locusable.ginkgo.shelf.local.DuokanBookLink
 import com.locusable.ginkgo.shelf.local.FolderAccess
 import com.locusable.ginkgo.shelf.local.FolderItem
 import com.locusable.ginkgo.shelf.local.FolderLocation
+import com.locusable.ginkgo.shelf.local.bookStamp
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.shelf.weread.WeReadOpenHistory
 import com.locusable.ginkgo.shelf.weread.WeReadShelf
 import com.locusable.ginkgo.shelf.weread.WeReadSnapshot
 import java.io.File
-import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import java.time.LocalDate
@@ -29,7 +30,7 @@ internal data class DayBook(val title: String, val entry: ShelfEntry?)
 internal fun DayBook.openTarget(account: String?, current: WeReadSnapshot, sources: ShelfSources): ShelfEntry? = when (val book = entry) {
     is ShelfEntry.Local -> book.takeIf { sources.local }
     is ShelfEntry.Online -> if (sources.weRead && account != null && current.account == account) {
-        current.shelf?.books?.firstOrNull { it.id == book.id }?.let(ShelfEntry::Online)
+        current.shelf?.booksById?.get(book.id)?.let(ShelfEntry::Online)
     } else null
     null -> null
 }
@@ -39,39 +40,36 @@ internal data class DayBooks(val books: List<DayBook?>, val recordedCount: Int)
 internal fun WeReadSnapshot.matchesDayRequest(current: WeReadSnapshot, sources: ShelfSources, currentSources: ShelfSources) =
     sources == currentSources && account == current.account && (!sources.weRead || shelf === current.shelf)
 
-internal fun CalendarDay.details(entryFor: (BookOwner, CalendarBook) -> ShelfEntry?) = DayBooks(books.map { (owner, book) ->
-    val entry = entryFor(owner, book)
-    (book.title ?: entry?.displayTitle)?.let { DayBook(it, entry) }
-}, recordedCount)
+internal fun CalendarDay.details(entryFor: (BookOwner, CalendarBook) -> ShelfEntry?): DayBooks? {
+    val resolved = books.map { (owner, book) ->
+        if (Thread.currentThread().isInterrupted) return null
+        val entry = entryFor(owner, book)
+        (book.title ?: entry?.displayTitle)?.let { DayBook(it, entry) }
+    }
+    return if (Thread.currentThread().isInterrupted) null else DayBooks(resolved, recordedCount)
+}
 
 internal fun onlineCalendarChanges(books: List<CalendarBook>, shelf: WeReadShelf?): List<CalendarBook> {
     if (shelf == null || books.isEmpty()) return emptyList()
-    val entries = shelf.books.associateBy { it.id }
     return books.mapNotNull { book ->
-        val entry = entries[book.id]
+        val entry = shelf.booksById[book.id]
         book.copy(title = book.title ?: entry?.name, visible = entry != null).takeUnless { it == book }
     }
 }
 
 private fun FolderLocation.item(file: File) = FolderItem(this, false, file.lastModified(), file.length())
 
-private data class FileStamp(val attributes: Map<String, Any>, val id: String)
+private data class CachedBookId(val stamp: BookFileStamp, val id: String)
 
 /** Size and mtime alone cannot distinguish an in-place replacement with preserved timestamps. */
 internal class LocalBookIds(private val readId: (File) -> String? = DuokanBookLink::idFor) {
-    private val cache = object : LinkedHashMap<String, FileStamp>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FileStamp>?) = size > 512
+    private val cache = object : LinkedHashMap<String, CachedBookId>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedBookId>?) = size > 512
     }
     fun id(file: File): String? {
-        val attributes = try {
-            Files.readAttributes(file.toPath(), "unix:dev,ino,ctime,size,lastModifiedTime").takeIf { attrs ->
-                val ctime = attrs["ctime"] as? java.nio.file.attribute.FileTime
-                ctime != null && ctime.toInstant().nano != 0
-            }
-        } catch (_: java.io.IOException) { null } catch (_: UnsupportedOperationException) { null }
-        catch (_: IllegalArgumentException) { null } catch (_: SecurityException) { null }
-        if (attributes != null) cache[file.path]?.takeIf { it.attributes == attributes }?.let { return it.id }
-        return readId(file)?.also { if (attributes != null) cache[file.path] = FileStamp(attributes, it) }
+        val stamp = file.bookStamp()?.takeIf { it.changed.toInstant().nano != 0 }
+        if (stamp != null) cache[file.path]?.takeIf { it.stamp == stamp }?.let { return it.id }
+        return readId(file)?.also { if (stamp != null) cache[file.path] = CachedBookId(stamp, it) }
     }
 }
 
@@ -116,7 +114,8 @@ internal fun resolveLocalReading(
     opens: List<LocalOpen>, bookFile: (FolderLocation) -> File?, readId: (File) -> String?,
     skipSearch: Set<String> = emptySet(), visitBooks: ((File, Long) -> Boolean) -> Boolean,
 ): LocalReadingResult {
-    val missing = opens.mapTo(HashSet()) { it.book.id }
+    val originalPaths = opens.associate { it.book.id to it.book.path }
+    val missing = originalPaths.keys.toHashSet()
     val found = mutableMapOf<String, FolderItem>()
     val checked = mutableSetOf<String>()
     val uncertainSizes = mutableSetOf<Long>()
@@ -127,7 +126,7 @@ internal fun resolveLocalReading(
         if (id == null || size != actualSize) {
             uncertainSizes += size
             uncertainSizes += actualSize
-        } else if (missing.remove(id)) {
+        } else if (missing.remove(id) || originalPaths[id] == file.path) {
             found[id] = FolderItem(FolderLocation(file.path, file.name), false, file.lastModified(), size, id)
             return id
         }
@@ -184,7 +183,6 @@ internal class HomeReading(private val prefs: InkPreferences, private val histor
     private val main = Handler(Looper.getMainLooper())
     private val fileWorker = Executors.newSingleThreadExecutor()
     private val localIds = LocalBookIds()
-    private val dayIds = LocalBookIds()
     private val missingSince = mutableMapOf<String, Long>()
     private var scannedDirectories = emptyMap<Path, FileTime>()
     private var localGeneration = 0
@@ -284,22 +282,37 @@ internal class HomeReading(private val prefs: InkPreferences, private val histor
         }
     }
 
-    fun booksOnDay(date: LocalDate, snapshot: WeReadSnapshot, sources: ShelfSources, canReadLocal: Boolean, ready: (DayBooks?) -> Unit): Future<*> =
-        prefs.calendar.submit(onFailure = { main.post { ready(null) } }) { db ->
+    fun booksOnDay(
+        date: LocalDate, snapshot: WeReadSnapshot, sources: ShelfSources, canReadLocal: Boolean, ready: (DayBooks?) -> Unit,
+    ): () -> Unit {
+        var cancelled = false
+        var scan: Future<*>? = null
+        val query = prefs.calendar.submit(onFailure = { main.post { if (!cancelled) ready(null) } }) { db ->
             val day = db.day(date, sources, snapshot.account)
-            val onlineIds = day.books.mapNotNullTo(HashSet()) { (owner, book) -> book.id.takeIf { owner != BookOwner.local } }
-            val entries = snapshot.shelf?.books.orEmpty().asSequence().filter { it.id in onlineIds }.associateBy { it.id }
-            val details = day.details { owner, book ->
-                if (owner != BookOwner.local) entries[book.id]?.let(ShelfEntry::Online)
-                else book.path?.takeIf { canReadLocal }?.let { path ->
-                    val location = FolderLocation(path, File(path).name)
-                    // A replacement between refresh and tap must not supply the original book's cover.
-                    FolderAccess.book(location)?.takeIf { dayIds.id(it) == book.id }
-                        ?.let { ShelfEntry.Local(location.item(it).copy(bookId = book.id)) }
-                }
+            fun resolve() {
+                val details = day.details { owner, book ->
+                    if (owner != BookOwner.local) snapshot.shelf?.booksById?.get(book.id)?.let(ShelfEntry::Online)
+                    else book.path?.takeIf { canReadLocal }?.let { path ->
+                        val location = FolderLocation(path, File(path).name)
+                        FolderAccess.book(location)?.takeIf { localIds.id(it) == book.id }
+                            ?.let { ShelfEntry.Local(location.item(it).copy(bookId = book.id)) }
+                    }
+                } ?: return
+                main.post { if (!cancelled) ready(details) }
             }
-            main.post { ready(details) }
+            // Keep file checks off the shared history queue and localIds confined to fileWorker.
+            if (canReadLocal && day.books.any { it.first == BookOwner.local }) {
+                main.post {
+                    if (!cancelled && !fileWorker.isShutdown) scan = fileWorker.submit(::resolve)
+                }
+            } else resolve()
         }
+        return {
+            cancelled = true
+            query.cancel(true)
+            scan?.cancel(true)
+        }
+    }
 
     fun reload(snapshot: WeReadSnapshot, changed: () -> Unit) {
         load?.cancel(true)

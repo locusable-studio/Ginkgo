@@ -26,6 +26,8 @@ internal class WeReadController private constructor(private val context: Context
         private set
     var notice: Notice? = null
         private set
+    var saveFailed = false
+        private set
     var forgetFailed = false
         private set
     var forgetting = false
@@ -64,6 +66,8 @@ internal class WeReadController private constructor(private val context: Context
     private var readingAccount: String? = null
     private var readingSubscription: ReadingSubscription? = null
     private val nextReading = Runnable(::loadNextReading)
+    private val writeReadings = Runnable(::flushReadings)
+    private var readingsDirty = false
     private var readingInFlight: String? = null
     private var readingInvalidated = false
     private var readingRejectedSession: WeReadWeb.Session? = null
@@ -134,6 +138,7 @@ internal class WeReadController private constructor(private val context: Context
     }
 
     private val shelfCooldown = ShelfSyncCooldown()
+    private data class SyncResult(val snapshot: WeReadSnapshot, val syncFailed: Boolean, val saveFailed: Boolean)
 
     fun sync(force: Boolean = false) {
         if (state != State.IDLE) return
@@ -157,19 +162,20 @@ internal class WeReadController private constructor(private val context: Context
                 // Renewal may have rotated the cookies even when the shelf retry failed.
                 if (active !== session) {
                     val renewed = WeReadSnapshot(before.account, active, before.shelf)
-                    return@runTask persist(renewed) to Notice.SYNC_FAILED
+                    return@runTask persist(renewed, syncFailed = true)
                 }
                 throw failure
             }
-            persist(updated) to null
+            persist(updated, syncFailed = false)
         }) { result ->
             val update = result.getOrNull()
             if (update != null) {
-                if (update.first.session == null) invalidateProfileRequest()
-                snapshot = update.first
-                if (update.second == null && snapshot.session != null) readingRejectedSession = null
+                if (update.snapshot.session == null) invalidateProfileRequest()
+                snapshot = update.snapshot
+                saveFailed = update.saveFailed
+                if (!update.syncFailed && snapshot.session != null) readingRejectedSession = null
             }
-            val failed = result.isFailure || update?.second != null
+            val failed = update == null || update.syncFailed
             shelfCooldown.completed(SystemClock.elapsedRealtime(), failed)
             setState(State.IDLE, if (failed) Notice.SYNC_FAILED else null)
         }
@@ -189,6 +195,7 @@ internal class WeReadController private constructor(private val context: Context
         if (readingSubscription?.owner !== owner) return
         readingSubscription = null
         main.removeCallbacks(nextReading)
+        flushReadings()
     }
 
     fun refreshReadingAfterOpen(bookId: String) {
@@ -203,7 +210,8 @@ internal class WeReadController private constructor(private val context: Context
         val session = snapshot.session ?: return
         if (session === readingRejectedSession) return
         val now = SystemClock.elapsedRealtime()
-        val probes = subscription.books.map { book ->
+        val probes = subscription.books.mapNotNull { book ->
+            if (!snapshot.hasReadingVersion(book)) return@mapNotNull null
             val cached = readingCache.get(book.id)?.takeIf { it.readAt == book.readAt }
             ReadingProbe(book, subscription.attempts[book.id to book.readAt] ?: 0, cached?.nextCheck ?: 0L, cached?.failed == true)
         }
@@ -221,26 +229,33 @@ internal class WeReadController private constructor(private val context: Context
         runTask({ WeReadWeb.reading(session, book.id) }, readingWorker) { result ->
             readingInFlight = null
             val current = readingSubscription
-            if (snapshot.session !== session || readingInvalidated || state == State.SAVING) {
+            if (snapshot.session !== session || readingInvalidated || state == State.SAVING || !snapshot.hasReadingVersion(book)) {
                 current?.attempts?.remove(version)
             } else if (result.exceptionOrNull() is WeReadWeb.Expired) {
                 current?.attempts?.remove(version)
                 readingRejectedSession = session
             } else {
                 val previous = readingCache.get(book.id)?.reading
-                val value = result.getOrNull() ?: previous
+                val value = result.getOrNull()?.withFallback(previous) ?: previous
                 val next = SystemClock.elapsedRealtime() + if (result.isSuccess) 120_000L else 30_000L
                 readingCache.put(book.id, CachedReading(book.readAt, next, value, result.isFailure))
                 if (value != previous) {
-                    saveReadings(session.account)
-                    if (current?.books?.any { it.id == book.id } == true) current.changed(book.id, value)
+                    if (!readingsDirty) {
+                        readingsDirty = true
+                        main.postDelayed(writeReadings, 1_000)
+                    }
+                    if (current?.books?.any { it.id == book.id && it.readAt == book.readAt } == true) current.changed(book.id, value)
                 }
             }
             loadNextReading()
         }
     }
 
-    private fun saveReadings(account: String) {
+    private fun flushReadings() {
+        if (!readingsDirty) return
+        main.removeCallbacks(writeReadings)
+        readingsDirty = false
+        val account = readingAccount?.takeIf { it == snapshot.account } ?: return
         val readings = readingCache.snapshot().mapNotNull { (id, cached) -> cached.reading?.let { id to it } }.toMap()
         worker.execute {
             try { store.saveReadings(account, readings) } catch (_: Exception) { }
@@ -329,6 +344,7 @@ internal class WeReadController private constructor(private val context: Context
     private fun finishForgetting(success: Boolean) {
         forgetting = false
         forgetFailed = !success
+        if (success) saveFailed = false
         setState(State.IDLE)
     }
 
@@ -385,7 +401,8 @@ internal class WeReadController private constructor(private val context: Context
             store.save(after)
             val reopened = store.load().session
             if (reopened?.account != session.account || reopened.cookies != session.cookies) throw IOException()
-        }) {
+        }) { result ->
+            saveFailed = result.isFailure
             if (snapshot.account != null && changedAccount) {
                 WeReadCovers.get(context).clear()
                 openHistory.clearRecency()
@@ -398,10 +415,10 @@ internal class WeReadController private constructor(private val context: Context
         }
     }
 
-    private fun persist(snapshot: WeReadSnapshot): WeReadSnapshot {
+    private fun persist(snapshot: WeReadSnapshot, syncFailed: Boolean): SyncResult {
         // A storage problem must not take the currently loaded bookshelf away.
-        try { store.save(snapshot) } catch (_: Exception) { }
-        return snapshot
+        val saved = try { store.save(snapshot); true } catch (_: Exception) { false }
+        return SyncResult(snapshot, syncFailed, saveFailed = !saved)
     }
 
     private fun clearLogin() {
@@ -423,6 +440,8 @@ internal class WeReadController private constructor(private val context: Context
         state = value
         notice = message
         if (readingAccount != snapshot.account) {
+            main.removeCallbacks(writeReadings)
+            readingsDirty = false
             readingSubscription?.let { hideReading(it.owner) }
             readingAccount = snapshot.account
             readingCache.evictAll()

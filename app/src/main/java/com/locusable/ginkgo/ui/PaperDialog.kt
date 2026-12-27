@@ -69,6 +69,8 @@ internal fun Activity.showPaperDialog(
     val dialog = paperDialog()
     val panel = paperDialogPanel(dp(resources.configuration.screenHeightDp * 3 / 4))
     panel.addView(PaperDialogHeader(this, title, closeLabel, dialog::dismiss))
+    panel.gap(8)
+    panel.rule()
     val body = column().apply {
         addView(messageLabel(message), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         if (!scrollableDetails.isNullOrBlank()) addView(messageLabel(scrollableDetails),
@@ -76,7 +78,7 @@ internal fun Activity.showPaperDialog(
         if (extraContent != null) addView(extraContent,
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
     }
-    panel.addView(paperDialogContent(body), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f).apply { topMargin = dp(10) })
+    panel.addView(paperDialogContent(body), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f).apply { topMargin = dp(14) })
     if (primaryLabel != null && onConfirm != null) {
         panel.addView(paperButton(primaryLabel, primary = true) {
             dialog.dismiss()

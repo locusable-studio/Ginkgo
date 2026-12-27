@@ -1,7 +1,10 @@
 package com.locusable.ginkgo.shelf
 
+import com.locusable.ginkgo.shelf.cover.coverKey
+import com.locusable.ginkgo.shelf.cover.readCurrentFile
 import com.locusable.ginkgo.shelf.local.DuokanBookLink
 import com.locusable.ginkgo.shelf.local.FolderAccess
+import com.locusable.ginkgo.shelf.local.FolderContents
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -32,6 +35,42 @@ class LocalReadingTest {
         assertEquals(200L, at)
     }
 
+    @Test fun aCopyAtAnotherRecordedPathDoesNotStealTheOriginalsReadingHistory() {
+        val a = temp.newFile("A.txt").apply { writeText("first") }
+        val b = temp.newFile("B.txt").apply { writeText("other") }
+        val first = record(a, 200)
+        val other = record(b, 100)
+        a.writeText(b.readText())
+        for (result in listOf(resolve(first, other), resolve(other, first))) {
+            assertEquals(listOf(first.book.copy(visible = false)), result.changes)
+            assertEquals(b.path, result.verified.keys.single().location.id)
+            assertEquals(100L, result.verified.values.single())
+        }
+    }
+
+    @Test fun multipleRecordsAtSamePathKeepTheCurrentBooksPreferredLocation() {
+        val a = temp.newFile("A.txt").apply { writeText("first") }
+        val b = temp.newFile("B.txt").apply { writeText("older") }
+        val first = record(a, 300)
+        val older = record(b, 200)
+        b.writeText("third")
+        val original = record(b, 100)
+        a.writeText(b.readText())
+        val result = resolve(first, older, original)
+        assertEquals(b.path, result.verified.keys.single().location.id)
+        assertEquals(setOf(first.book.id, older.book.id), result.absent)
+    }
+
+    @Test fun swappedBooksKeepTheirOwnIdentityWithoutWalkingTheLibrary() {
+        val a = temp.newFile("A.txt").apply { writeText("first") }
+        val b = temp.newFile("B.txt").apply { writeText("other") }
+        val opens = listOf(record(a, 200), record(b, 100))
+        a.writeText("other")
+        b.writeText("first")
+        val result = resolveLocalReading(opens, { File(it.id) }, DuokanBookLink::idFor) { error("unneeded scan") }
+        assertEquals(mapOf(b.path to 200L, a.path to 100L), result.verified.entries.associate { it.key.location.id to it.value })
+    }
+
     @Test fun replacementCannotInheritRecencyAndNextValidBookWins() {
         val a = temp.newFile("A.txt").apply { writeText("original") }
         val b = temp.newFile("B.txt").apply { writeText("older") }
@@ -42,6 +81,52 @@ class LocalReadingTest {
         assertEquals(listOf(newest.book.copy(visible = false)), result.changes)
         assertEquals(setOf(b.path), result.verified.keys.mapTo(HashSet()) { it.location.id })
         assertTrue(resolve(newest).verified.isEmpty())
+    }
+
+    @Test fun replacedFilesCannotPopulateThePreviousCoverOrAuthorCache() {
+        val file = temp.newFile("queued.epub").apply { writeText("first") }
+        val original = resolve(record(file, 200)).verified.keys.single()
+        val modified = Files.getLastModifiedTime(file.toPath())
+        assertEquals("first", original.readCurrentFile(file) { it.readText() })
+        val interrupted = original.readCurrentFile(file) {
+            val other = temp.newFile("other.epub").apply { writeText("other") }
+            Files.setLastModifiedTime(other.toPath(), modified)
+            Files.move(other.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            it.readText()
+        }
+        assertNull(interrupted)
+        assertNull(original.readCurrentFile(file) { "replacement" })
+        assertEquals("other", resolve(record(file, 200)).verified.keys.single().readCurrentFile(file) { it.readText() })
+    }
+
+    @Test fun replacingABookWithPreservedSizeAndDateCannotReuseItsVerifiedCover() {
+        val file = temp.newFile("same.epub").apply { writeText("first") }
+        val modified = Files.getLastModifiedTime(file.toPath())
+        fun key() = resolve(record(file, 200)).verified.keys.single().coverKey(320)!!
+        val before = key()
+        file.writeText("other")
+        Files.setLastModifiedTime(file.toPath(), modified)
+        val after = key()
+        assertNotEquals(before, after)
+        assertNotEquals(before.diskKey(), after.diskKey())
+        assertEquals(after.diskKey(), key().diskKey())
+    }
+
+    @Test fun unopenedReplacementInvalidatesCoverAuthorAndFolderPreviewWithoutReadingBookContents() {
+        val root = temp.root.canonicalFile
+        val file = File(root, "book.epub").apply { writeText("first") }
+        fun item() = (FolderAccess.contents(root, null) as FolderContents.Items).entries.single()
+        val before = item()
+        assertNull(before.bookId)
+        assertEquals(before, item())
+        val replacement = File(root, "replacement").apply { writeText("other") }
+        Files.setLastModifiedTime(replacement.toPath(), Files.getLastModifiedTime(file.toPath()))
+        Files.move(replacement.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        val after = item()
+        assertEquals(before.lastModified, after.lastModified)
+        assertEquals(before.size, after.size)
+        assertNotEquals(before, after)
+        assertNotEquals(before.coverKey(160)!!.diskKey(), after.coverKey(160)!!.diskKey())
     }
 
     @Test fun incompleteInventoryCannotHideHistoryOrOfferAnUnverifiedBook() {

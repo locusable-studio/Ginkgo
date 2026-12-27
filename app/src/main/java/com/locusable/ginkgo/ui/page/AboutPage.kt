@@ -5,7 +5,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.ImageView
 import android.widget.LinearLayout
 import com.locusable.ginkgo.R
 import com.locusable.ginkgo.ui.ACTION_TEXT_SP
@@ -30,12 +29,8 @@ internal fun LinearLayout.showAbout(installedVersion: String) = with(context) {
         letterSpacing = 0.18f
     }
 
-    whitespace(54, 1.5f)
-    addView(ImageView(context).apply {
-        setImageDrawable(applicationInfo.loadIcon(packageManager))
-        scaleType = ImageView.ScaleType.FIT_CENTER
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    }, LinearLayout.LayoutParams(dp(72), dp(72)))
+    whitespace(32, 1f)
+    addView(ginkgoLeaf(), LinearLayout.LayoutParams(dp(82), dp(82)))
     gap(8)
     addView(label(getString(R.string.app_name), 68f, face = serif).apply {
         gravity = Gravity.CENTER
@@ -45,8 +40,8 @@ internal fun LinearLayout.showAbout(installedVersion: String) = with(context) {
     addView(label(getString(R.string.about_description), ACTION_TEXT_SP, tone = SOFT_INK).apply {
         gravity = Gravity.CENTER
     }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    whitespace(34, 1.25f)
-    addView(paperRule(LINE), LinearLayout.LayoutParams(dp(36), dp(1)))
+    gap(43)
+    addView(paperRule(LINE), LinearLayout.LayoutParams(dp(68), dp(1)))
     gap(14)
     addView(imprintLabel(R.string.about_credit), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     gap(2)
@@ -60,5 +55,5 @@ internal fun LinearLayout.showAbout(installedVersion: String) = with(context) {
         addView(label(installedVersion, CAPTION_TEXT_SP, face = Typeface.MONOSPACE, tone = SOFT_INK),
             LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
     }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-    whitespace(26, 1f)
+    whitespace(48, 1f)
 }

@@ -97,7 +97,8 @@ internal object WeReadWeb {
         if (listOfNotNull(json, data, book, alternate).any { row ->
                 sequenceOf(row.value("bookId", 128), row.value("book_id", 128)).any { it != null && it != bookId }
             }) return null
-        return parseReadingRecord(book) ?: alternate?.let(::parseReadingRecord)
+        val other = alternate?.let(::parseReadingRecord)
+        return parseReadingRecord(book)?.withFallback(other) ?: other
     }
 
     private fun parseReadingRecord(book: JSONObject): BookReading? {

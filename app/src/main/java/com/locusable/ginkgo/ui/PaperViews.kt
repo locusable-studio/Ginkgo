@@ -36,16 +36,29 @@ internal fun Context.label(value: String, size: Float, face: Typeface = Typeface
     gravity = Gravity.CENTER_VERTICAL or Gravity.START
 }
 
-internal fun Context.bookAuthorLabel() = label("未知", CAPTION_TEXT_SP, tone = SOFT_INK).apply {
+internal fun LinearLayout.addBookTitle(name: String, size: Float, directory: Boolean = false, featured: Boolean = false) {
+    val face = if (directory || featured) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    fun line(value: String, lines: Int) {
+        addView(context.label(value, size, face).apply {
+            gravity = if (featured) Gravity.START else Gravity.CENTER_HORIZONTAL
+            includeFontPadding = false
+            maxLines = lines
+            ellipsize = TextUtils.TruncateAt.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+    val volume = if (directory) null else volumeTitle(name)
+    if (volume == null) line(name, 2) else {
+        line(volume.first, 1)
+        line(volume.second, 1)
+    }
+}
+
+internal fun Context.bookAuthorLabel() = label("", CAPTION_TEXT_SP, tone = SOFT_INK).apply {
     setSingleLine(true)
     ellipsize = TextUtils.TruncateAt.END
     includeFontPadding = false
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-}
-
-private fun Context.caption(value: String) = label(value, CAPTION_TEXT_SP, face = Typeface.MONOSPACE, tone = SOFT_INK).apply {
-    letterSpacing = 0.045f
-    maxLines = 1
 }
 
 internal fun LinearLayout.rule(color: Int = LINE) = addView(context.paperRule(color), LinearLayout.LayoutParams(MATCH_PARENT, context.dp(1)))
@@ -77,11 +90,15 @@ internal fun LinearLayout.title(text: String, accessory: View? = null, leading: 
     gap(HEADING_GAP_DP)
 }
 
-internal fun LinearLayout.section(left: String, right: String) {
+internal fun LinearLayout.section(left: String, right: String = "") {
     addView(context.horizontal().apply {
-        addView(context.label(left, LABEL_TEXT_SP, face = Typeface.DEFAULT_BOLD), LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-        if (right.isNotEmpty()) addView(context.caption(right), LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
-    }, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(33)))
+        addView(context.label(left, ROW_TEXT_SP, face = Typeface.DEFAULT_BOLD))
+        addView(context.paperRule(LINE), LinearLayout.LayoutParams(0, context.dp(1), 1f).apply {
+            marginStart = context.dp(12)
+        })
+        if (right.isNotEmpty()) addView(context.label(right, 13f, tone = SOFT_INK),
+            LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT).apply { marginStart = context.dp(12) })
+    }, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(36)))
 }
 
 internal fun <T : Any> LinearLayout.tileRows(
@@ -119,6 +136,7 @@ internal fun Context.paperTileList() = ListView(this).apply {
 
 internal fun <T : Any> ListView.showTileRows(
     items: List<T>, columns: Int, anchorKey: ((T) -> String)? = null,
+    rowHeightDp: Int? = null,
     bind: (LinearLayout, List<T>) -> Unit,
 ) {
     val rowGap = context.dp(TILE_ROW_GAP)
@@ -135,8 +153,8 @@ internal fun <T : Any> ListView.showTileRows(
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = convertView as? TileListRow ?: TileListRow(context).apply {
-                layoutParams = AbsListView.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
-                setPadding(0, 0, 0, rowGap)
+                layoutParams = AbsListView.LayoutParams(MATCH_PARENT, rowHeightDp?.let(context::dp) ?: WRAP_CONTENT)
+                if (rowHeightDp == null) setPadding(0, 0, 0, rowGap)
             }
             if (row.position != position) {
                 val entries = getItem(position)

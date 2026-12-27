@@ -178,6 +178,22 @@ class HomeReadingTest {
             day.details { _, book -> entry.takeIf { book.id == "id-1" } })
     }
 
+    @Test fun cancelledDayStopsResolvingBooksAndDoesNotReturnPartialResults() {
+        val day = CalendarDay(List(3) { BookOwner.local to CalendarBook("$it", "书 $it", null) }, 3)
+        val checked = mutableListOf<String>()
+        try {
+            val result = day.details { _, book ->
+                checked += book.id
+                Thread.currentThread().interrupt()
+                null
+            }
+            assertEquals(listOf("0"), checked)
+            assertNull(result)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
     @Test fun dayBookTapUsesTheCurrentAccountsBookByIdNotTitle() {
         val record = DayBook("旧书名", ShelfEntry.Online(onlineBook))
         val updated = onlineBook.copy(name = "新书名")

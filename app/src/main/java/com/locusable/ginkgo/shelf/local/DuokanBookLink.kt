@@ -8,6 +8,52 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Future
+
+/** Only the latest selection may open a reader, even if an earlier result is already on the UI queue. */
+internal class LocalBookOpener(
+    private val worker: ExecutorService,
+    private val main: Executor,
+    private val bookFile: (FolderLocation) -> File? = FolderAccess::book,
+) {
+    private class Request(val item: FolderItem, val origin: Any?) {
+        var task: Future<*>? = null
+    }
+    private var pending: Request? = null
+
+    fun cancel(origin: Any? = null) {
+        val request = pending ?: return
+        if (origin != null && request.origin !== origin) return
+        pending = null
+        request.task?.cancel(true)
+    }
+
+    fun open(item: FolderItem, origin: Any?, ready: (String?, Long) -> Unit) {
+        if (pending?.let { it.item == item && it.origin === origin } == true) return
+        cancel()
+        val request = Request(item, origin)
+        pending = request
+        request.task = worker.submit {
+            val file = bookFile(item.location)
+            val size = file?.length() ?: 0L
+            val bookId = file?.let(DuokanBookLink::idFor)?.takeIf { id ->
+                when {
+                    file.length() != size -> false
+                    item.bookId != null -> item.bookId == id
+                    item.stamp != null -> item.stamp == file.bookStamp()
+                    else -> size == item.size && file.lastModified() == item.lastModified
+                }
+            }
+            main.execute {
+                if (pending !== request) return@execute
+                pending = null
+                ready(bookId, size)
+            }
+        }
+    }
+}
 
 internal object DuokanBookLink {
     private const val PACKAGE = "com.duokan.einkreader"
