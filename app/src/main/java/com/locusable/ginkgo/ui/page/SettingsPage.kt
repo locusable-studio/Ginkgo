@@ -32,7 +32,7 @@ import com.locusable.ginkgo.ui.pressBackground
 import com.locusable.ginkgo.ui.section
 import com.locusable.ginkgo.ui.tileRows
 
-private const val SETTINGS_SECTION_GAP_DP = 16
+private const val SETTINGS_SECTION_GAP_DP = 20
 
 internal data class AccountRow(val profile: WeReadWeb.Profile?, val title: String, val enabled: Boolean, val retrySync: Boolean, val detail: String)
 
@@ -86,7 +86,7 @@ internal class SettingsPage(
     fun focusUpdate(root: View) { root.findViewWithTag<View>(updateTag)?.requestFocus() }
 
     fun render(content: LinearLayout, controller: WeReadController) = with(content) {
-        section("显示页面", "首页、设置始终显示")
+        section("显示页面", "首页和设置始终显示")
         tileRows(listOf(
             toggle(LauncherPage.APPS.title, prefs.showAppsTab) {
                 prefs.showAppsTab = it
@@ -122,8 +122,8 @@ internal class SettingsPage(
 
         gap(SETTINGS_SECTION_GAP_DP)
         section("操作提示")
-        hint(InkGlyph.Kind.BOOK, "长按图书或文件夹，置顶或沉底")
-        hint(InkGlyph.Kind.APP, "长按应用图标，置顶或取消置顶")
+        hint(InkGlyph.Kind.BOOK, "长按图书或文件夹可置顶或沉底")
+        hint(InkGlyph.Kind.APP, "长按应用图标可置顶或取消置顶")
     }
 
     private fun LinearLayout.hint(icon: InkGlyph.Kind, text: String) {
@@ -132,7 +132,7 @@ internal class SettingsPage(
             addView(InkGlyph(context, icon, tone = SOFT_INK), context.dp(29), context.dp(30))
             addView(context.label(text, LABEL_TEXT_SP, tone = SOFT_INK),
                 LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = context.dp(11) })
-        }, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(38)))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(40)))
     }
 
     fun updateAccount(root: View, controller: WeReadController) {

@@ -36,7 +36,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import com.locusable.ginkgo.launcher.AppCatalog
 import com.locusable.ginkgo.launcher.AppListCache
@@ -71,10 +70,7 @@ import com.locusable.ginkgo.shelf.weread.WeReadCovers
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.shelf.weread.WeReadOpenHistory
 import com.locusable.ginkgo.shelf.weread.WeReadSnapshot
-import com.locusable.ginkgo.ui.ACTION_HEIGHT_DP
-import com.locusable.ginkgo.ui.CAPTION_TEXT_SP
 import com.locusable.ginkgo.ui.ACTION_TEXT_SP
-import com.locusable.ginkgo.ui.HEADING_GAP_DP
 import com.locusable.ginkgo.ui.INK
 import com.locusable.ginkgo.ui.InkGlyph
 import com.locusable.ginkgo.ui.LABEL_TEXT_SP
@@ -89,8 +85,11 @@ import com.locusable.ginkgo.ui.SOFT_INK
 import com.locusable.ginkgo.ui.TILE_COLUMN_GAP_DP
 import com.locusable.ginkgo.ui.TileScroll
 import com.locusable.ginkgo.ui.action
+import com.locusable.ginkgo.ui.balanceLines
+import com.locusable.ginkgo.ui.coverHeight
 import com.locusable.ginkgo.ui.bookAuthorLabel
 import com.locusable.ginkgo.ui.bookTitlePreview
+import com.locusable.ginkgo.ui.volumeTitle
 import com.locusable.ginkgo.ui.addBookTitle
 import com.locusable.ginkgo.ui.buttonRole
 import com.locusable.ginkgo.ui.column
@@ -124,7 +123,6 @@ import com.locusable.ginkgo.ui.paperDialogPanel
 import com.locusable.ginkgo.ui.paperRule
 import com.locusable.ginkgo.ui.paperShape
 import com.locusable.ginkgo.ui.presentPaperDialog
-import com.locusable.ginkgo.ui.pressBackground
 import com.locusable.ginkgo.ui.restoreTileScroll
 import com.locusable.ginkgo.ui.rule
 import com.locusable.ginkgo.ui.showPaperDialog
@@ -137,10 +135,10 @@ import java.util.concurrent.Executors
 class InkActivity : Activity() {
     private companion object {
         const val READ_LOCAL_BOOKS = 111
-        const val APP_ICON_DP = 52
+        const val APP_ICON_DP = 54
         const val APP_PIN_DP = 14
         const val ABOUT_TOP_DP = 18
-        const val COVER_OUTLINE = 0xFFC9C9C9.toInt()
+        const val COVER_OUTLINE = 0xFFAEAEAE.toInt()
     }
 
     private val prefs by lazy { InkPreferences(this) }
@@ -570,7 +568,10 @@ class InkActivity : Activity() {
             clipToPadding = false
             addView(content, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         } else grid.apply {
-            setPadding(0, 0, 0, 0)
+            if (page == LauncherPage.SHELF) {
+                clipToPadding = true
+                setPadding(0, 0, 0, dp(8))
+            }
             restoreTileScroll(if (page == LauncherPage.APPS) appsScroll else if (shelfQuery.isEmpty()) shelfScroll else filteredScroll)
         }
         existingShelfPanel?.removeView(body)
@@ -738,7 +739,7 @@ class InkActivity : Activity() {
                         }
                     })
                     coverTile(book.title, directory = false, online = book.entry is ShelfEntry.Online,
-                        position = ShelfPosition.NORMAL, rootShelf = false, progress = null, bind = { art ->
+                        position = ShelfPosition.NORMAL, progress = null, bind = { art ->
                             book.entry?.let { bindBookCover(it, art, targets.local, targets.online) }
                         }, open = open).apply {
                         if (open != null && book.entry != null) {
@@ -752,10 +753,7 @@ class InkActivity : Activity() {
                         } else {
                             val status = "暂不可打开"
                             contentDescription = "$contentDescription，$status"
-                            addView(label(status, CAPTION_TEXT_SP, tone = SOFT_INK).apply {
-                                gravity = Gravity.CENTER
-                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                            })
+                            addAuthorLine().text = status
                         }
                     }
                 } ?: return@booksOnDay
@@ -828,7 +826,7 @@ class InkActivity : Activity() {
         val name = item.label
         contentDescription = if (pinned) "$name，已置顶" else name
         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        setPadding(dp(2), dp(6), dp(2), 0)
+        setPadding(dp(2), dp(5), dp(2), 0)
         val tileWidth = (resources.configuration.screenWidthDp - 2 * PAGE_INSET_DP -
             (APP_COLUMNS - 1) * TILE_COLUMN_GAP_DP) / APP_COLUMNS
         val iconSize = minOf(APP_ICON_DP, (tileWidth - 2 * (APP_PIN_DP + 4)).coerceAtLeast(1))
@@ -1022,7 +1020,7 @@ class InkActivity : Activity() {
         val origin = if (rootShelf) null else folderDialog?.dialog
         val progress = if (onlineBook != null && reading != null) ShelfProgress(this) else null
         return coverTile(entry.displayTitle, entry.directory, online = entry is ShelfEntry.Online, position = positions[entry],
-            rootShelf = rootShelf, progress = progress, bind = { cover ->
+            progress = progress, bind = { cover ->
                 when {
                     !entry.directory -> bindBookCover(entry, cover, localCovers, onlineCovers)
                     entry is ShelfEntry.Local -> localCovers.add(ShelfCovers.Target.Directory(entry.item.location, positions) { faces ->
@@ -1064,8 +1062,8 @@ class InkActivity : Activity() {
     }
 
     private fun LinearLayout.addAuthorLine() = context.bookAuthorLabel().apply {
-        gravity = Gravity.CENTER
-        addView(this, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+        textSize = 13f
+        addView(this, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(3) })
     }
 
     private fun bindBookAuthor(book: ShelfEntry, localCovers: MutableList<ShelfCovers.Target<*>>, display: (String) -> Unit) {
@@ -1101,7 +1099,7 @@ class InkActivity : Activity() {
     }
 
     private fun coverTile(
-        name: String, directory: Boolean, online: Boolean, position: ShelfPosition, rootShelf: Boolean,
+        name: String, directory: Boolean, online: Boolean, position: ShelfPosition,
         progress: ShelfProgress?, bind: (FrameLayout) -> Unit, open: (() -> Unit)?,
     ) = column().apply {
         contentDescription = buildString {
@@ -1134,10 +1132,8 @@ class InkActivity : Activity() {
             })
         }
         bind(artwork)
-        addView(cover, LinearLayout.LayoutParams(dp(if (rootShelf) 86 else 95), WRAP_CONTENT).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-        })
-        gap(5)
+        addView(cover, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        gap(7)
         addBookTitle(name, LABEL_TEXT_SP, directory)
         if (open != null) action(click = open) else importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     }
@@ -1147,7 +1143,7 @@ class InkActivity : Activity() {
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
-            val height = (width * 3 + 1) / 2
+            val height = coverHeight(width)
             super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
         }
     }
@@ -1155,21 +1151,29 @@ class InkActivity : Activity() {
     private fun FrameLayout.showCoverTitle(name: String, compact: Boolean = false) {
         removeAllViews()
         setBackgroundColor(PRESS_FILL)
-        val inset = dp(if (compact) 4 else 7)
+        val inset = dp(if (compact) 5 else 10)
+        val volume = volumeTitle(name)
         addView(column().apply {
-            setPaddingRelative(inset, dp(if (compact) 5 else 11), inset, 0)
-            if (!compact) {
-                addView(paperRule(INK), LinearLayout.LayoutParams(dp(16), dp(2)))
-                gap(6)
-            }
-            addView(label(bookTitlePreview(name), if (compact) 9f else 13f,
+            setPaddingRelative(inset, dp(if (compact) 8 else 16), inset, dp(if (compact) 7 else 14))
+            addView(paperRule(INK), LinearLayout.LayoutParams(dp(if (compact) 11 else 20), dp(if (compact) 1 else 2)))
+            gap(if (compact) 4 else 9)
+            addView(label(bookTitlePreview(volume?.first ?: name), if (compact) 10f else 15f,
                 face = Typeface.create("serif", Typeface.NORMAL)).apply {
                 gravity = Gravity.TOP or Gravity.START
-                maxLines = if (compact) 2 else 4
+                includeFontPadding = false
+                balanceLines()
+                maxLines = if (compact) 3 else 4
                 ellipsize = TextUtils.TruncateAt.END
                 setLineSpacing(dp(if (compact) 1 else 2).toFloat(), 1f)
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            if (volume != null) addView(label(volume.second, if (compact) 9f else 12f, tone = SOFT_INK).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
+            })
+            gap(if (compact) 3 else 5)
+            rule(LINE)
+        }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     private fun FrameLayout.showCoverBitmap(bitmap: Bitmap) {
@@ -1685,7 +1689,7 @@ class InkActivity : Activity() {
                 addView(View(this@InkActivity).apply {
                     setBackgroundColor(if (selected) INK else Color.TRANSPARENT)
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(dp(51), dp(3)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                }, LinearLayout.LayoutParams(dp(56), dp(3)).apply { gravity = Gravity.CENTER_HORIZONTAL })
                 addView(horizontal().apply {
                     gravity = Gravity.CENTER
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -1697,8 +1701,8 @@ class InkActivity : Activity() {
                         LauncherPage.SETTINGS -> InkGlyph.Kind.SETTINGS
                     }
                     val tone = if (selected) INK else SOFT_INK
-                    addView(InkGlyph(context, glyph, 20, tone), dp(20), dp(20))
-                    addView(label(destination, ACTION_TEXT_SP, face = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT,
+                    addView(InkGlyph(context, glyph, 22, tone), dp(22), dp(22))
+                    addView(label(destination, ROW_TEXT_SP, face = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT,
                         tone = tone), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(5) })
                 }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }

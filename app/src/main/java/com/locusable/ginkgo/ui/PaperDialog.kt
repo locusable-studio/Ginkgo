@@ -19,6 +19,7 @@ import android.widget.TextView
 
 internal class PaperDialogHeader(context: Context, heading: String, closeLabel: String, onClose: () -> Unit) : LinearLayout(context) {
     val title = context.label(heading, DIALOG_TITLE_SP, face = Typeface.DEFAULT_BOLD).apply {
+        balanceLines()
         maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
     }
@@ -63,7 +64,7 @@ internal fun Activity.showPaperDialog(
         text = value
         textSize = ACTION_TEXT_SP
         setTextColor(SOFT_INK)
-        setLineSpacing(dp(3).toFloat(), 1f)
+        setLineSpacing(dp(4).toFloat(), 1f)
     }
 
     val dialog = paperDialog()
@@ -128,6 +129,6 @@ internal fun Activity.paperDialog(secure: Boolean = false): Dialog = Dialog(this
 
 internal fun Activity.presentPaperDialog(dialog: Dialog) {
     dialog.show()
-    val width = (resources.displayMetrics.widthPixels - dp(PAGE_INSET_DP * 2)).coerceIn(dp(1), dp(340))
+    val width = (resources.displayMetrics.widthPixels - dp(PAGE_INSET_DP * 2)).coerceIn(dp(1), dp(400))
     dialog.window?.setLayout(width, WRAP_CONTENT)
 }
