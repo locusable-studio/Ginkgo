@@ -19,7 +19,7 @@ internal fun LinearLayout.showApps(
         return null
     }
     return context.paperTileList().apply {
-        showTileRows(apps, APP_COLUMNS) { row, group ->
+        showTileRows(apps, APP_COLUMNS, rowHeightDp = 109) { row, group ->
             row.addTileCells(group, APP_COLUMNS, fixedHeight = false) { tile(it, it.key in pinnedKeys) }
         }
     }

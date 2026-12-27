@@ -3,11 +3,11 @@ package com.locusable.ginkgo.ui.page
 import android.content.Context
 import android.graphics.Typeface
 import android.text.TextUtils
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.locusable.ginkgo.R
@@ -17,7 +17,6 @@ import com.locusable.ginkgo.shelf.displayTitle
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
 import com.locusable.ginkgo.ui.CAPTION_TEXT_SP
 import com.locusable.ginkgo.ui.InkGlyph
-import com.locusable.ginkgo.ui.PAGE_INSET_DP
 import com.locusable.ginkgo.ui.SOFT_INK
 import com.locusable.ginkgo.ui.action
 import com.locusable.ginkgo.ui.bookAuthorLabel
@@ -27,53 +26,51 @@ import com.locusable.ginkgo.ui.dp
 import com.locusable.ginkgo.ui.gap
 import com.locusable.ginkgo.ui.horizontal
 import com.locusable.ginkgo.ui.label
-import com.locusable.ginkgo.ui.notice
 import com.locusable.ginkgo.ui.section
-import kotlin.math.ceil
-import kotlin.math.roundToInt
+import com.locusable.ginkgo.ui.addBookTitle
+import java.time.LocalDate
 
 internal fun LinearLayout.showHome(
-    featured: ShelfEntry?,
+    featured: ShelfEntry?, today: LocalDate,
     featuredCover: (ShelfEntry) -> View,
     bindReading: (WeReadEntry.Book, (BookReading?) -> Unit) -> Unit,
     bindAuthor: (ShelfEntry, (String) -> Unit) -> Unit,
     openBook: (ShelfEntry) -> Unit,
 ) {
-    val credit = context.label("by ${context.getString(R.string.app_developer)}", CAPTION_TEXT_SP, tone = SOFT_INK).apply {
-        includeFontPadding = false
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-        maxWidth = context.dp((resources.configuration.screenWidthDp - 2 * PAGE_INSET_DP) / 2)
-    }
-    val creditGap = context.dp(11)
-    val creditWidth = ceil(credit.paint.measureText(credit.text.toString())).coerceAtMost(credit.maxWidth.toFloat())
-    val titleWidth = (resources.displayMetrics.widthPixels - 2 * context.dp(PAGE_INSET_DP) - creditGap - creditWidth)
-        .coerceAtLeast(1f)
-    val wordmark = context.label(context.getString(R.string.app_name), 72f, face = Typeface.create("serif", Typeface.NORMAL)).apply {
-        includeFontPadding = false
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-    }
-    val fit = (titleWidth / ceil(wordmark.paint.measureText(wordmark.text.toString()))).coerceAtMost(1f)
-    if (fit < 1f) wordmark.setTextSize(TypedValue.COMPLEX_UNIT_PX, wordmark.textSize * fit)
     addView(context.horizontal().apply {
-        gravity = Gravity.BOTTOM or Gravity.START
-        addView(wordmark, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        addView(credit, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            marginStart = creditGap
-            bottomMargin = (context.dp(12) * fit).roundToInt()
-        })
-    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    gap(12)
-    section("继续阅读", "")
+        addView(context.ginkgoLeaf(), context.dp(51), context.dp(51))
+        addView(context.label(context.getString(R.string.app_name), 52f, face = Typeface.create("serif", Typeface.NORMAL)).apply {
+            includeFontPadding = false
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = context.dp(9) })
+        val weekday = "一二三四五六日"[today.dayOfWeek.value - 1]
+        addView(context.label("${today.monthValue}月${today.dayOfMonth}日   星期$weekday", 16f, tone = SOFT_INK))
+    }, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(85)))
+    gap(14)
+    section("继续阅读", when (featured) {
+        is ShelfEntry.Local -> "多看"
+        is ShelfEntry.Online -> "微信读书"
+        null -> ""
+    })
+    gap(8)
     if (featured == null) {
-        notice("暂无续读记录")
+        addView(context.column().apply {
+            gravity = Gravity.CENTER
+            addView(InkGlyph(context, InkGlyph.Kind.BOOK, 40, SOFT_INK), context.dp(46), context.dp(46))
+            gap(9)
+            addView(context.label("暂无续读记录", 16f, tone = SOFT_INK).apply { gravity = Gravity.CENTER })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(206)))
     } else {
         addView(context.resumeRow(featured, featuredCover(featured),
             { display -> bindAuthor(featured, display) }, bindReading) {
             openBook(featured)
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
+}
+
+internal fun Context.ginkgoLeaf() = ImageView(this).apply {
+    setImageDrawable(applicationInfo.loadIcon(packageManager))
+    scaleType = ImageView.ScaleType.FIT_CENTER
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 }
 
 private fun Context.resumeRow(
@@ -83,11 +80,13 @@ private fun Context.resumeRow(
     val title = book.displayTitle
     val online = (book as? ShelfEntry.Online)?.entry as? WeReadEntry.Book
     val source = if (online != null) "微信读书" else "多看"
-    val author = bookAuthorLabel()
+    val author = bookAuthorLabel().apply { textSize = 15f }
     var reading: BookReading? = null
     fun describe() {
         contentDescription = buildString {
-            append("继续阅读，$title，作者：${author.text}，$source")
+            append("继续阅读，$title")
+            if (author.text.isNotEmpty()) append("，作者：${author.text}")
+            append("，$source")
             reading?.percent?.let { append("，已读 $it%") }
             reading?.seconds?.let { append("，阅读时长 ${readingDuration(it)}") }
         }
@@ -98,28 +97,28 @@ private fun Context.resumeRow(
         describe()
     }
     setPaddingRelative(0, dp(4), dp(2), dp(4))
-    val contentWidth = resources.displayMetrics.widthPixels - 2 * dp(PAGE_INSET_DP)
-    addView(cover, LinearLayout.LayoutParams(shelfBookWidth(contentWidth), WRAP_CONTENT))
+    addView(cover, LinearLayout.LayoutParams(dp(132), WRAP_CONTENT))
     addView(column().apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        addView(label(title, 21f, face = Typeface.DEFAULT_BOLD).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        addView(author, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+        addBookTitle(title, 23f, featured = true)
+        addView(author, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
         if (online != null) {
             val progress = readingMetric("阅读进度")
             val duration = readingMetric("阅读时长")
+            val bar = ShelfProgress(this@resumeRow).apply { visibility = View.GONE }
             val metrics = horizontal().apply {
                 visibility = View.GONE
                 gravity = Gravity.TOP
                 addView(progress.first, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(20) })
                 addView(duration.first, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             }
-            addView(metrics, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(13) })
+            addView(metrics, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(19) })
+            addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, dp(5)).apply { topMargin = dp(8) })
             bindReading(online) { value ->
                 if (reading != value) {
                     reading = value
+                    bar.show(value?.percent)
+                    bar.visibility = if (value?.percent == null) View.GONE else View.VISIBLE
                     progress.second.text = value?.percent?.let { "$it%" }
                     progress.first.visibility = if (value?.percent == null) View.GONE else View.VISIBLE
                     duration.second.text = value?.seconds?.let(::readingDuration)
@@ -129,7 +128,7 @@ private fun Context.resumeRow(
                 }
             }
         }
-    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(13); marginEnd = dp(8) })
+    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(21); marginEnd = dp(8) })
     addView(InkGlyph(context, InkGlyph.Kind.ARROW, tone = SOFT_INK).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }, LinearLayout.LayoutParams(dp(29), dp(30)))
@@ -138,10 +137,15 @@ private fun Context.resumeRow(
 }
 
 private fun Context.readingMetric(caption: String): Pair<LinearLayout, TextView> {
-    val value = label("", 18f, face = Typeface.DEFAULT_BOLD).apply { includeFontPadding = false }
+    val value = label("", 18f, face = Typeface.DEFAULT_BOLD).apply {
+        includeFontPadding = false
+        gravity = Gravity.CENTER_VERTICAL
+        setSingleLine(true)
+        ellipsize = TextUtils.TruncateAt.END
+    }
     return column().apply {
         addView(label(caption, CAPTION_TEXT_SP, tone = SOFT_INK).apply { includeFontPadding = false })
-        addView(value, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(3) })
+        addView(value, LinearLayout.LayoutParams(MATCH_PARENT, dp(27)).apply { topMargin = dp(3) })
     } to value
 }
 

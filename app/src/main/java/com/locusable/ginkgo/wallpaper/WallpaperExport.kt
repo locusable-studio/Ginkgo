@@ -62,10 +62,16 @@ internal class WallpaperExport(
     @Suppress("DEPRECATION")
     fun request() {
         if (!active || dialog != null || awaitingCache || work.saving) return
+        val sources = prefs.shelfSources
+        if (!sources.local && !sources.weRead) {
+            activity.showPaperDialog("未开启书架来源", "请先开启本地书架或微信读书。")
+            return
+        }
         if (Build.VERSION.SDK_INT < 29 && activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), WRITE_PERMISSION_REQUEST)
             return
         }
+        if (!sources.weRead) return compose()
         val request = ++generation
         awaitingCache = true
         weRead.whenLoaded {
@@ -105,10 +111,11 @@ internal class WallpaperExport(
     @Suppress("DEPRECATION") // Use the full display, not the current app viewport.
     private fun compose() {
         val size = Point().also { activity.windowManager.defaultDisplay.getRealSize(it) }
-        val snapshot = weRead.snapshot
-        val hidden = prefs.hiddenBooks(snapshot.account)
-        val onlineOpened = history.times(snapshot.account)
-        val onlineCover = onlineCovers.wallpaperSource(snapshot.account, snapshot.session)
+        val sources = prefs.shelfSources
+        val snapshot = weRead.snapshot.takeIf { sources.weRead }
+        val hidden = prefs.hiddenBooks(snapshot?.account)
+        val onlineOpened = history.times(snapshot?.account)
+        val onlineCover = onlineCovers.wallpaperSource(snapshot?.account, snapshot?.session)
         val progress = activity.paperDialog()
         progress.setContentView(activity.paperDialogPanel().apply {
             addView(PaperDialogHeader(activity, "正在生成壁纸…", "取消生成壁纸", ::cancel))
@@ -131,14 +138,14 @@ internal class WallpaperExport(
                 onFailure = { activity.showPaperDialog("未能生成壁纸", "请稍后重试。") },
             )
         }
-        refreshLocalReading { local ->
-            if (!showing()) return@refreshLocalReading
+        fun generate(local: LocalShelfReading?) {
+            if (!showing()) return
             work.compose<Bitmap?>(
                 progressShowing = ::showing,
                 discard = { it?.recycle() },
                 generate = {
                     val layout = ShelfWallpaper.layout(size.x, size.y)
-                    val recent = recentShelfBooks(local?.books.orEmpty().filter { it.coverFormat != null }, snapshot.shelf?.books.orEmpty(),
+                    val recent = recentShelfBooks(local?.books.orEmpty().filter { it.coverFormat != null }, snapshot?.shelf?.books.orEmpty(),
                         local?.opened.orEmpty(), onlineOpened, hidden, Int.MAX_VALUE)
                     val deadline = SystemClock.elapsedRealtime() + 15_000
                     ShelfWallpaper.composeRecent(layout, recent) { entry ->
@@ -152,6 +159,7 @@ internal class WallpaperExport(
                 present = { present(it, localUnavailable = local == null) },
             )
         }
+        if (sources.local) refreshLocalReading(::generate) else generate(LocalShelfReading())
     }
 
     private fun showPreview(bitmap: Bitmap) {

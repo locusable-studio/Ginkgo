@@ -30,8 +30,9 @@ internal data class WeReadShelf(
 ) {
     data class Archive(val id: String, val name: String, val bookIds: List<String>)
 
-    val groups: List<WeReadEntry.Group> = books.associateBy { it.id }.let { indexed ->
-        archives.orEmpty().map { WeReadEntry.Group(it.id, it.name, it.bookIds.mapNotNull(indexed::get)) }
+    val booksById = books.associateBy { it.id }
+    val groups: List<WeReadEntry.Group> = archives.orEmpty().map {
+        WeReadEntry.Group(it.id, it.name, it.bookIds.mapNotNull(booksById::get))
     }
     val root: List<WeReadEntry> = groups.flatMapTo(HashSet()) { g -> g.books.map { it.id } }.let { grouped ->
         groups + books.filterNot { it.id in grouped }
@@ -56,14 +57,17 @@ internal data class WeReadShelf(
     companion object {
         fun parse(json: JSONObject, cached: WeReadShelf? = null): WeReadShelf {
             val rows = json.optJSONArray("books") ?: throw JSONException("Missing shelf books")
-            val cachedAuthors = cached?.books.orEmpty().mapNotNull { book -> book.author?.let { book.id to it } }.toMap()
             val books = (0 until rows.length()).mapNotNull { i ->
                 val item = rows.getJSONObject(i)
                 val id = item.value("bookId", 128) ?: return@mapNotNull null // Non-book entrance.
                 val name = item.value("title", 512) ?: throw JSONException("Missing book title")
-                val author = (item.opt("author") as? String)?.trim()?.takeIf { it.length in 1..256 } ?: cachedAuthors[id]
-                WeReadEntry.Book(id, name, item.optLong("readUpdateTime", 0).coerceAtLeast(0),
-                    item.value("cover", WEREAD_COVER_URL_LIMIT), item.value("readerLink", 2048), author)
+                val previous = cached?.booksById?.get(id)
+                val author = (item.opt("author") as? String)?.trim()?.takeIf { it.length in 1..256 } ?: previous?.author
+                val readAt = item.optLong("readUpdateTime", -1L).takeIf { it >= 0 } ?: previous?.readAt ?: 0L
+                val cover = if (item.has("cover")) item.value("cover", WEREAD_COVER_URL_LIMIT)
+                    else previous?.cover?.takeUnless { id.isWeReadUploadId() }
+                val link = if (item.has("readerLink")) item.value("readerLink", 2048) else previous?.readerLink
+                WeReadEntry.Book(id, name, readAt, cover, link, author)
             }.distinctBy { it.id }
             // Omission differs from a confirmed empty archive. A partial response cannot erase local groups.
             val archives = if (json.isNull("archive")) cached?.archives else parseArchives(json.getJSONArray("archive"))

@@ -3,8 +3,6 @@ package com.locusable.ginkgo.shelf.local
 import android.os.Environment
 import java.io.File
 import java.io.IOException
-import java.text.Collator
-import java.util.Locale
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -12,10 +10,29 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
+import java.util.Locale
 
 internal data class FolderLocation(val id: String, val name: String)
 
 internal enum class CoverFormat { EPUB, PDF }
+
+internal data class BookFileStamp(
+    val device: Long, val inode: Long, val changed: FileTime, val modified: FileTime, val size: Long,
+)
+
+internal fun File.bookStamp(): BookFileStamp? {
+    val attrs = try {
+        Files.readAttributes(toPath(), "unix:dev,ino,ctime,size,lastModifiedTime", NOFOLLOW_LINKS)
+    } catch (_: IOException) { return null } catch (_: UnsupportedOperationException) { return null }
+    catch (_: IllegalArgumentException) { return null } catch (_: SecurityException) { return null }
+    return BookFileStamp(
+        (attrs["dev"] as? Number)?.toLong() ?: return null,
+        (attrs["ino"] as? Number)?.toLong() ?: return null,
+        attrs["ctime"] as? FileTime ?: return null,
+        attrs["lastModifiedTime"] as? FileTime ?: return null,
+        (attrs["size"] as? Number)?.toLong() ?: return null,
+    )
+}
 
 internal data class FolderItem(
     val location: FolderLocation,
@@ -23,15 +40,17 @@ internal data class FolderItem(
     val lastModified: Long,
     val size: Long,
     val bookId: String? = null,
+    val stamp: BookFileStamp? = null,
 ) {
     val extension = bookExtension(location.name)
-    val coverFormat get() = if (isDirectory) null else when (extension) {
-        "epub" -> CoverFormat.EPUB
-        "pdf" -> CoverFormat.PDF
-        else -> null
-    }
+    val coverFormat = if (isDirectory) null else coverFormat(extension)
 }
 
+private fun coverFormat(extension: String) = when (extension) {
+    "epub" -> CoverFormat.EPUB
+    "pdf" -> CoverFormat.PDF
+    else -> null
+}
 private fun bookExtension(name: String) = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
 
 internal sealed interface FolderContents {
@@ -59,31 +78,33 @@ internal object FolderAccess {
     private fun File.isShelfPath(root: File) =
         (this == root || path.startsWith(root.path + File.separator)) && canonicalFile == this
 
-    fun contents(location: FolderLocation?): FolderContents = try {
-        val root = root()
+    fun contents(location: FolderLocation?): FolderContents =
+        shelfRoot()?.let { contents(it, location) } ?: FolderContents.Unavailable
+
+    internal fun contents(root: File, location: FolderLocation?): FolderContents {
         val directory = location?.let { File(it.id) } ?: root
-        when {
-            !directory.isShelfPath(root) -> FolderContents.Unavailable
-            location == null && !directory.exists() -> FolderContents.Missing
-            else -> {
-                val children = directory.listFiles()?.mapNotNull { file ->
-                    if (file.isHidden || file.name.startsWith('.') || !file.isShelfPath(root) || !file.canRead()) {
-                        return@mapNotNull null
-                    }
-                    val isDirectory = file.isDirectory
-                    if (!isDirectory && (!file.isFile || bookExtension(file.name) !in bookTypes)) return@mapNotNull null
-                    FolderItem(FolderLocation(file.path, file.name), isDirectory, file.lastModified(),
-                        if (isDirectory) 0L else file.length())
+        return try {
+            if (!directory.isShelfPath(root)) return FolderContents.Unavailable
+            if (location == null && !directory.exists()) return FolderContents.Missing
+            val files = directory.listFiles() ?: return FolderContents.Unavailable
+            val children = files.mapNotNull { file ->
+                if (Thread.currentThread().isInterrupted) return FolderContents.Unavailable
+                if (file.isHidden || file.name.startsWith('.') || !file.isShelfPath(root) || !file.canRead()) {
+                    return@mapNotNull null
                 }
-                val byName = compareBy<FolderItem, String>(Collator.getInstance()) { it.location.name }
-                    .thenBy { it.location.name }
-                if (children == null) FolderContents.Unavailable else FolderContents.Items(children.sortedWith(byName))
+                val isDirectory = file.isDirectory
+                val extension = bookExtension(file.name)
+                if (!isDirectory && (!file.isFile || extension !in bookTypes)) return@mapNotNull null
+                val stamp = if (!isDirectory && coverFormat(extension) != null) file.bookStamp() else null
+                FolderItem(FolderLocation(file.path, file.name), isDirectory, stamp?.modified?.toMillis() ?: file.lastModified(),
+                    if (isDirectory) 0L else stamp?.size ?: file.length(), stamp = stamp)
             }
+            FolderContents.Items(children)
+        } catch (_: IOException) {
+            FolderContents.Unavailable
+        } catch (_: SecurityException) {
+            FolderContents.Unavailable
         }
-    } catch (_: IOException) {
-        FolderContents.Unavailable
-    } catch (_: SecurityException) {
-        FolderContents.Unavailable
     }
 
     fun visitBooks(visit: (File, Long) -> Boolean, directories: MutableMap<Path, FileTime>): Boolean =

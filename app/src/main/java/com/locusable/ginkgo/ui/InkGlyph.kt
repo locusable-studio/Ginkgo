@@ -13,7 +13,7 @@ internal class InkGlyph(
     private val sizeDp: Int = 22,
     tone: Int = INK,
 ) : View(context) {
-    enum class Kind { APP, HOME, FILE, BOOK, WALLPAPER, SETTINGS, REFRESH, MOVE_TOP, MOVE_BOTTOM, ARROW, LEFT, RIGHT, CLOSE, SEARCH }
+    enum class Kind { APP, HOME, FILE, BOOK, ABOUT, WALLPAPER, SETTINGS, REFRESH, MOVE_TOP, MOVE_BOTTOM, ARROW, LEFT, RIGHT, CLOSE, SEARCH }
 
     var kind = kind
         set(value) {
@@ -49,6 +49,11 @@ internal class InkGlyph(
                 }
             }
             Kind.HOME -> stroke(canvas, 3, 11, 12, 4, 21, 11, 19, 11, 19, 20, 14, 20, 14, 15, 10, 15, 10, 20, 5, 20, 5, 11, 3, 11)
+            Kind.ABOUT -> {
+                canvas.drawCircle(12f, 12f, 9f, pen)
+                canvas.drawPoint(12f, 8f, pen)
+                canvas.drawLine(12f, 11.5f, 12f, 16f, pen)
+            }
             Kind.FILE -> {
                 stroke(canvas, 3, 18, 3, 6, 9, 6, 11, 8, 20, 8, 20, 11)
                 stroke(canvas, 3, 18, 6, 11, 22, 11, 19, 19, 4, 19, 3, 18)

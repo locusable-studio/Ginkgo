@@ -8,10 +8,20 @@ import java.util.ArrayDeque
 internal fun canKeepShelfDraft(renderedQuery: String, query: String, draft: CharSequence?) =
     renderedQuery == query || (draft != null && query.contentEquals(draft))
 
+internal class ShelfTitleQuery(private val term: String) {
+    private val compact = term.withoutSeparators()
+
+    fun matches(title: String): Boolean = title.contains(term, ignoreCase = true) ||
+        (compact.isNotEmpty() && title.withoutSeparators().contains(compact, ignoreCase = true))
+
+    private fun String.withoutSeparators() = filterNot { it.isWhitespace() || it in "-—–－·" }
+}
+
 internal fun matchingLocalBooks(
     term: String, contents: (FolderLocation?) -> FolderContents = FolderAccess::contents,
 ): List<ShelfEntry.Local> {
     if (term.isBlank()) return emptyList()
+    val query = ShelfTitleQuery(term)
     val matches = mutableListOf<ShelfEntry.Local>()
     val folders = ArrayDeque<FolderLocation>()
     var current: FolderLocation? = null
@@ -20,7 +30,7 @@ internal fun matchingLocalBooks(
         for (item in (contents(current) as? FolderContents.Items)?.entries.orEmpty()) {
             if (item.isDirectory) folders.add(item.location) else {
                 val book = ShelfEntry.Local(item)
-                if (book.displayTitle.contains(term, ignoreCase = true)) matches.add(book)
+                if (query.matches(book.displayTitle)) matches.add(book)
             }
         }
         current = folders.pollFirst()

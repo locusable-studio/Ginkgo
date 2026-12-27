@@ -7,9 +7,17 @@ import android.content.ContextWrapper
 import android.os.Bundle
 import com.locusable.ginkgo.settings.InkPreferences
 import com.locusable.ginkgo.settings.ShelfSources
+import com.locusable.ginkgo.shelf.cover.coverKey
+import com.locusable.ginkgo.shelf.cover.epubAuthor
+import com.locusable.ginkgo.shelf.cover.epubCover
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import com.locusable.ginkgo.shelf.local.FolderAccess
+import com.locusable.ginkgo.shelf.local.FolderContents
 import com.locusable.ginkgo.shelf.local.FolderItem
 import com.locusable.ginkgo.shelf.local.FolderLocation
 import com.locusable.ginkgo.shelf.weread.WeReadEntry
+import java.nio.file.Files
 import java.time.LocalDate
 import java.util.UUID
 
@@ -36,6 +44,9 @@ class CalendarStoreSmoke : Instrumentation() {
             verifyUpgrade(isolated, upgradeName)
             verifyLegacyRecency(isolated, legacyName)
             verifyShelfFolderPositions(isolated)
+            verifyReplacedCover(isolated)
+            verifyEpubMetadata(isolated)
+            verifyWeReadResponses()
             verifyWeReadResetStore(isolated)
             com.locusable.ginkgo.ui.page.verifyShelfReturnState()
         }
@@ -46,6 +57,48 @@ class CalendarStoreSmoke : Instrumentation() {
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "Calendar and shelf checks passed.\n")
         })
+    }
+
+    private fun verifyEpubMetadata(context: Context) {
+        val book = Files.createTempFile(context.cacheDir.toPath(), "cover-", ".epub").toFile()
+        try {
+            ZipOutputStream(book.outputStream()).use { zip ->
+                fun entry(path: String, text: String) {
+                    zip.putNextEntry(ZipEntry(path))
+                    zip.write(text.toByteArray())
+                    zip.closeEntry()
+                }
+                entry("META-INF/container.xml", """<container><rootfile full-path="OEBPS/book.opf"/></container>""")
+                entry("OEBPS/book.opf", """<package xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <metadata><dc:creator>作者甲</dc:creator><dc:creator role="edt">编者</dc:creator></metadata>
+                    <manifest><item id="cover" properties="cover-image" href="art.jpg" media-type="image/jpeg"/></manifest>
+                    </package>""")
+                entry("OEBPS/art.jpg", "image")
+            }
+            var author: String? = null
+            var image: String? = null
+            epubCover(book, { author = it }) { image = it.toString(Charsets.UTF_8); null }
+            check(author == "作者甲" && author == epubAuthor(book) && image == "image")
+        } finally {
+            book.delete()
+        }
+    }
+
+    private fun verifyReplacedCover(context: Context) {
+        val base = context.externalCacheDir ?: context.cacheDir
+        val root = Files.createTempDirectory(base.canonicalFile.toPath(), "cover-test-").toFile()
+        try {
+            val book = root.resolve("book.epub").apply { writeText("first") }
+            fun key() = (FolderAccess.contents(root, null) as FolderContents.Items).entries.single().coverKey(320)!!
+            val original = key()
+            check(key() == original)
+            val other = root.resolve("new").apply { writeText("other") }
+            check(other.setLastModified(book.lastModified()) && other.renameTo(book))
+            val replaced = key()
+            check(original != replaced && original.diskKey() != replaced.diskKey())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun verifyShelfFolderPositions(context: Context) {

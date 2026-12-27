@@ -23,6 +23,8 @@ internal class WeReadSnapshot(
     val shelf: WeReadShelf? = null,
     val pendingClearAccount: String? = null,
 ) {
+    fun hasReadingVersion(book: WeReadEntry.Book) = shelf?.booksById?.get(book.id)?.readAt == book.readAt
+
     // Called on the worker: observers can compare references instead of walking two large shelves on the UI thread.
     fun synced(active: WeReadWeb.Session, updated: WeReadShelf): WeReadSnapshot {
         val sameShelf = updated == shelf
@@ -44,6 +46,7 @@ internal class WeReadStore(context: Context) {
     private var persisted: WeReadSnapshot? = null
 
     fun load(): WeReadSnapshot {
+        persisted = null
         val json = try {
             file.openRead().use { JSONObject(it.readLimited(MAX_BYTES).toString(Charsets.UTF_8)) }
         } catch (_: FileNotFoundException) {

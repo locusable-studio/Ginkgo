@@ -16,12 +16,20 @@ private const val MAX_IMAGE = 12 * 1024 * 1024
 private val rasterExtensions = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
 
 /** Reads EPUB metadata and one embedded image, without opening the book or extracting it to disk. */
-internal fun epubCover(file: File, decode: (ByteArray) -> Bitmap?): Bitmap? = withEpubMembers(file) { read ->
-    readEpubCover(read, decode)
+internal fun epubCover(file: File, onAuthor: ((String?) -> Unit)? = null, decode: (ByteArray) -> Bitmap?): Bitmap? = withEpubMembers(file) { read ->
+    val (packagePath, metadata) = readEpubPackage(read) ?: return@withEpubMembers null
+    if (onAuthor != null) {
+        // Broken creator tags must not hide a valid cover.
+        try { onAuthor(readAuthor(metadata)) } catch (_: XmlPullParserException) { }
+    }
+    readEpubCover(read, packagePath, metadata, decode)
 }
 
 internal fun epubAuthor(file: File): String? = withEpubMembers(file) { read ->
-    val (_, metadata) = readEpubPackage(read) ?: return@withEpubMembers null
+    readEpubPackage(read)?.second?.let(::readAuthor)
+}
+
+private fun readAuthor(metadata: ByteArray): String? {
     val authors = mutableListOf<String>()
     var inMetadata = false
     elements(metadata, namespaces = true) { xml ->
@@ -33,7 +41,7 @@ internal fun epubAuthor(file: File): String? = withEpubMembers(file) { read ->
             }
         }
     }
-    authors.joinToString("、").take(256).ifEmpty { null }
+    return authors.joinToString("、").take(256).ifEmpty { null }
 }
 
 private typealias ReadMember = (String, Int) -> ByteArray?
@@ -56,8 +64,7 @@ private fun readEpubPackage(read: ReadMember): Pair<String, ByteArray>? {
     return packagePath to (read(packagePath, MAX_XML) ?: return null)
 }
 
-private fun readEpubCover(read: ReadMember, decode: (ByteArray) -> Bitmap?): Bitmap? {
-    val (packagePath, metadata) = readEpubPackage(read) ?: return null
+private fun readEpubCover(read: ReadMember, packagePath: String, metadata: ByteArray, decode: (ByteArray) -> Bitmap?): Bitmap? {
     val manifest = mutableListOf<EpubItem>()
     var coverId: String? = null
     var reference: String? = null
